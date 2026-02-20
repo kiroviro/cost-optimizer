@@ -5,7 +5,7 @@ This module provides compute_rolling_baseline for the multi-week average mode.
 """
 from datetime import date
 
-from aws_cost_optimizer.analyzers.cost_trends import compute_period_delta
+from aws_cost_optimizer.analyzers.cost_trends import _aggregate_by_service, compute_period_delta
 from aws_cost_optimizer.models import CostTrend, ServiceCost, SeverityThresholds
 
 
@@ -30,12 +30,7 @@ def compute_rolling_baseline(
         return compute_period_delta(current, [], thresholds)
 
     # Aggregate totals per service for each prior week, then average across weeks.
-    week_totals: list[dict[str, float]] = []
-    for week in prior_weeks:
-        totals: dict[str, float] = {}
-        for sc in week:
-            totals[sc.service] = totals.get(sc.service, 0.0) + sc.cost
-        week_totals.append(totals)
+    week_totals = [_aggregate_by_service(week) for week in prior_weeks]
 
     all_services = {svc for totals in week_totals for svc in totals}
     n_weeks = len(prior_weeks)

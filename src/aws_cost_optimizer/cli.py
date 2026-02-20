@@ -12,8 +12,44 @@ from aws_cost_optimizer.analyzers.cost_trends import (
 )
 from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
 from aws_cost_optimizer.config import load_config
-from aws_cost_optimizer.models import Severity
+from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, Severity, SeverityThresholds
 from aws_cost_optimizer.reporters.terminal import render_alerts, render_report
+
+
+def _compute_alert_trends(
+    mode: str,
+    today: date,
+    collector: CostExplorerCollector,
+    thresholds: SeverityThresholds,
+    baseline_window_weeks: int,
+) -> list[CostTrend]:
+    """Fetch service costs and compute anomaly trends for the requested mode."""
+    if mode == "wow":
+        end = today + timedelta(days=1)
+        current_start = today - timedelta(days=6)
+        prior_start = current_start - timedelta(days=7)
+        current = collector.get_service_costs(current_start, end, granularity="DAILY")
+        prior = collector.get_service_costs(prior_start, current_start, granularity="DAILY")
+        return compute_period_delta(current, prior, thresholds)
+
+    if mode == "mom":
+        end = today + timedelta(days=1)
+        current_start = today - timedelta(days=29)
+        prior_start = current_start - timedelta(days=30)
+        current = collector.get_service_costs(current_start, end, granularity="DAILY")
+        prior = collector.get_service_costs(prior_start, current_start, granularity="DAILY")
+        return compute_period_delta(current, prior, thresholds)
+
+    # rolling
+    end = today + timedelta(days=1)
+    current_start = today - timedelta(days=6)
+    current = collector.get_service_costs(current_start, end, granularity="DAILY")
+    prior_weeks = []
+    for i in range(baseline_window_weeks):
+        w_end = current_start - timedelta(days=7 * i)
+        w_start = w_end - timedelta(days=7)
+        prior_weeks.append(collector.get_service_costs(w_start, w_end, granularity="DAILY"))
+    return compute_rolling_baseline(current, prior_weeks, thresholds)
 
 
 def _date_range(today: date, lookback: int) -> tuple[date, date, date]:
@@ -107,38 +143,12 @@ def alerts(mode: str, min_severity: str, config_path: str | None, output: str) -
     today = date.today()
     collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
 
-    if mode == "wow":
-        end = today + timedelta(days=1)
-        current_start = today - timedelta(days=6)
-        prior_start = current_start - timedelta(days=7)
-        current = collector.get_service_costs(current_start, end, granularity="DAILY")
-        prior = collector.get_service_costs(prior_start, current_start, granularity="DAILY")
-        trends = compute_period_delta(current, prior, cfg.severity_thresholds)
+    trends = _compute_alert_trends(
+        mode, today, collector, cfg.severity_thresholds, cfg.baseline_window_weeks
+    )
 
-    elif mode == "mom":
-        end = today + timedelta(days=1)
-        current_start = today - timedelta(days=29)
-        prior_start = current_start - timedelta(days=30)
-        current = collector.get_service_costs(current_start, end, granularity="DAILY")
-        prior = collector.get_service_costs(prior_start, current_start, granularity="DAILY")
-        trends = compute_period_delta(current, prior, cfg.severity_thresholds)
-
-    else:  # rolling
-        end = today + timedelta(days=1)
-        current_start = today - timedelta(days=6)
-        current = collector.get_service_costs(current_start, end, granularity="DAILY")
-        prior_weeks = []
-        for i in range(cfg.baseline_window_weeks):
-            w_end = current_start - timedelta(days=7 * i)
-            w_start = w_end - timedelta(days=7)
-            prior_weeks.append(
-                collector.get_service_costs(w_start, w_end, granularity="DAILY")
-            )
-        trends = compute_rolling_baseline(current, prior_weeks, cfg.severity_thresholds)
-
-    severity_order = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2}
     min_sev = Severity(min_severity)
-    filtered = [t for t in trends if severity_order[t.severity] >= severity_order[min_sev]]
+    filtered = [t for t in trends if SEVERITY_RANK[t.severity] >= SEVERITY_RANK[min_sev]]
 
     render_alerts(filtered, mode, min_severity, output)
 

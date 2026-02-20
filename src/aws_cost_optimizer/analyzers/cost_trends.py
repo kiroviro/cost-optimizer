@@ -1,23 +1,21 @@
 import calendar
 from datetime import date
 
-from aws_cost_optimizer.models import CostTrend, DailyCost, ServiceCost, Severity, SeverityThresholds
+from aws_cost_optimizer.models import (
+    CostTrend,
+    DailyCost,
+    ServiceCost,
+    SeverityThresholds,
+    classify_severity,
+)
 
 
-def _classify_severity(
-    delta_pct: float, delta_dollars: float, thresholds: SeverityThresholds
-) -> Severity:
-    """Classify severity using the higher of % change or absolute $ change.
-
-    Only upward cost movements (delta_dollars > 0) can be MEDIUM or HIGH.
-    """
-    if delta_dollars <= 0:
-        return Severity.LOW
-    if delta_pct >= thresholds.high_pct or delta_dollars >= thresholds.high_dollars:
-        return Severity.HIGH
-    if delta_pct >= thresholds.medium_pct or delta_dollars >= thresholds.medium_dollars:
-        return Severity.MEDIUM
-    return Severity.LOW
+def _aggregate_by_service(costs: list[ServiceCost]) -> dict[str, float]:
+    """Sum costs per service name, handling multiple records for the same service."""
+    totals: dict[str, float] = {}
+    for sc in costs:
+        totals[sc.service] = totals.get(sc.service, 0.0) + sc.cost
+    return totals
 
 
 def compute_mtd(daily_costs: list[DailyCost]) -> float:
@@ -38,10 +36,8 @@ def compute_period_delta(
     Services present only in the prior period are omitted (they stopped spending).
     """
     thresholds = thresholds or SeverityThresholds()
-    prior_by_service: dict[str, float] = {sc.service: sc.cost for sc in services_prior}
-    current_by_service: dict[str, float] = {}
-    for sc in services_current:
-        current_by_service[sc.service] = current_by_service.get(sc.service, 0.0) + sc.cost
+    prior_by_service = _aggregate_by_service(services_prior)
+    current_by_service = _aggregate_by_service(services_current)
 
     trends: list[CostTrend] = []
     for service, current_cost in current_by_service.items():
@@ -52,7 +48,7 @@ def compute_period_delta(
         else:
             delta_pct = ((current_cost - prior_cost) / prior_cost) * 100.0
 
-        severity = _classify_severity(delta_pct, current_cost - prior_cost, thresholds)
+        severity = classify_severity(delta_pct, current_cost - prior_cost, thresholds)
         trends.append(
             CostTrend(
                 service=service,

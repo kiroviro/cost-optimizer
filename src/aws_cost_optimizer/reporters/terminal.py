@@ -6,14 +6,14 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from aws_cost_optimizer.models import CostTrend, DailyCost, Severity
+from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, DailyCost, Severity
 
 console = Console()
 
 _SEVERITY_STYLES: dict[Severity, tuple[str, str]] = {
     Severity.HIGH: ("HIGH", "bold red"),
     Severity.MEDIUM: ("MED", "yellow"),
-    Severity.LOW: ("low", "dim"),
+    Severity.LOW: ("LOW", "dim"),
 }
 
 
@@ -175,9 +175,6 @@ _MODE_LABELS = {
     "rolling": "Rolling Baseline",
 }
 
-_SEVERITY_ORDER = {Severity.HIGH: 0, Severity.MEDIUM: 1, Severity.LOW: 2}
-
-
 def _render_alerts_terminal(trends: list[CostTrend], mode: str, min_severity: str) -> None:
     mode_label = _MODE_LABELS.get(mode, mode)
     table = Table(
@@ -193,7 +190,7 @@ def _render_alerts_terminal(trends: list[CostTrend], mode: str, min_severity: st
 
     sorted_trends = sorted(
         trends,
-        key=lambda t: (_SEVERITY_ORDER[t.severity], -t.current_cost),
+        key=lambda t: (-SEVERITY_RANK[t.severity], -t.current_cost),
     )
     for trend in sorted_trends:
         table.add_row(

@@ -9,6 +9,10 @@ class Severity(str, Enum):
     HIGH = "HIGH"
 
 
+# Ascending rank used for severity comparisons and filtering.
+SEVERITY_RANK: dict["Severity", int] = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2}
+
+
 @dataclass
 class SeverityThresholds:
     """Thresholds for classifying cost anomaly severity.
@@ -21,6 +25,22 @@ class SeverityThresholds:
     high_pct: float = 50.0
     medium_dollars: float = 500.0
     high_dollars: float = 2000.0
+
+
+def classify_severity(
+    delta_pct: float, delta_dollars: float, thresholds: SeverityThresholds
+) -> Severity:
+    """Classify severity using the higher of % change or absolute $ change.
+
+    Only upward cost movements (delta_dollars > 0) can be MEDIUM or HIGH.
+    """
+    if delta_dollars <= 0:
+        return Severity.LOW
+    if delta_pct >= thresholds.high_pct or delta_dollars >= thresholds.high_dollars:
+        return Severity.HIGH
+    if delta_pct >= thresholds.medium_pct or delta_dollars >= thresholds.medium_dollars:
+        return Severity.MEDIUM
+    return Severity.LOW
 
 
 @dataclass

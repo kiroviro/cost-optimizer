@@ -1,20 +1,9 @@
 """Unit tests for rolling baseline anomaly detection."""
-from datetime import date
-
 import pytest
 
 from aws_cost_optimizer.analyzers.anomaly import compute_rolling_baseline
-from aws_cost_optimizer.models import ServiceCost, Severity, SeverityThresholds
-
-
-def make_service(service: str, cost: float, start: str = "2026-02-01", end: str = "2026-02-08") -> ServiceCost:
-    return ServiceCost(
-        service=service,
-        period_start=date.fromisoformat(start),
-        period_end=date.fromisoformat(end),
-        cost=cost,
-        currency="USD",
-    )
+from aws_cost_optimizer.models import Severity, SeverityThresholds
+from tests.helpers import make_service
 
 
 # Default thresholds used across most tests

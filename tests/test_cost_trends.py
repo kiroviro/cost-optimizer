@@ -4,13 +4,19 @@ from datetime import date
 import pytest
 
 from aws_cost_optimizer.analyzers.cost_trends import (
-    _classify_severity,
     compute_mtd,
     compute_period_delta,
     forecast_month_end,
     top_movers,
 )
-from aws_cost_optimizer.models import CostTrend, DailyCost, ServiceCost, Severity, SeverityThresholds
+from aws_cost_optimizer.models import (
+    CostTrend,
+    DailyCost,
+    Severity,
+    SeverityThresholds,
+    classify_severity,
+)
+from tests.helpers import make_service
 
 
 # ---------------------------------------------------------------------------
@@ -19,16 +25,6 @@ from aws_cost_optimizer.models import CostTrend, DailyCost, ServiceCost, Severit
 
 def make_daily(d: str, cost: float) -> DailyCost:
     return DailyCost(date=date.fromisoformat(d), total_cost=cost, currency="USD")
-
-
-def make_service(service: str, cost: float, start: str = "2026-02-01", end: str = "2026-02-08") -> ServiceCost:
-    return ServiceCost(
-        service=service,
-        period_start=date.fromisoformat(start),
-        period_end=date.fromisoformat(end),
-        cost=cost,
-        currency="USD",
-    )
 
 
 def fake_date(today: date) -> type:
@@ -49,7 +45,7 @@ def freeze_date(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# _classify_severity
+# classify_severity
 # ---------------------------------------------------------------------------
 
 class TestClassifySeverity:
@@ -60,36 +56,36 @@ class TestClassifySeverity:
         )
 
     def test_negative_delta_is_low(self):
-        assert _classify_severity(-30.0, -100.0, self.t) == Severity.LOW
+        assert classify_severity(-30.0, -100.0, self.t) == Severity.LOW
 
     def test_zero_delta_is_low(self):
-        assert _classify_severity(0.0, 0.0, self.t) == Severity.LOW
+        assert classify_severity(0.0, 0.0, self.t) == Severity.LOW
 
     def test_pct_triggers_medium(self):
         # 25% pct, $10 abs — pct alone exceeds medium_pct
-        assert _classify_severity(25.0, 10.0, self.t) == Severity.MEDIUM
+        assert classify_severity(25.0, 10.0, self.t) == Severity.MEDIUM
 
     def test_dollars_triggers_medium(self):
         # 5% pct, $600 abs — dollars alone exceed medium_dollars
-        assert _classify_severity(5.0, 600.0, self.t) == Severity.MEDIUM
+        assert classify_severity(5.0, 600.0, self.t) == Severity.MEDIUM
 
     def test_pct_triggers_high(self):
         # 55% pct, $100 abs — pct alone exceeds high_pct
-        assert _classify_severity(55.0, 100.0, self.t) == Severity.HIGH
+        assert classify_severity(55.0, 100.0, self.t) == Severity.HIGH
 
     def test_dollars_triggers_high(self):
         # 10% pct, $2500 abs — dollars alone exceed high_dollars
-        assert _classify_severity(10.0, 2500.0, self.t) == Severity.HIGH
+        assert classify_severity(10.0, 2500.0, self.t) == Severity.HIGH
 
     def test_below_all_thresholds_is_low(self):
         # 15% pct, $200 abs — below medium on both axes
-        assert _classify_severity(15.0, 200.0, self.t) == Severity.LOW
+        assert classify_severity(15.0, 200.0, self.t) == Severity.LOW
 
     def test_exactly_at_medium_pct_boundary(self):
-        assert _classify_severity(20.0, 10.0, self.t) == Severity.MEDIUM
+        assert classify_severity(20.0, 10.0, self.t) == Severity.MEDIUM
 
     def test_just_below_medium_pct_boundary(self):
-        assert _classify_severity(19.99, 10.0, self.t) == Severity.LOW
+        assert classify_severity(19.99, 10.0, self.t) == Severity.LOW
 
 
 # ---------------------------------------------------------------------------
