@@ -1,0 +1,97 @@
+{
+  "daily_costs": {
+    "ResultsByTime": [
+      {
+        "TimePeriod": {"Start": "2026-02-01", "End": "2026-02-02"},
+        "Total": {"UnblendedCost": {"Amount": "120.50", "Unit": "USD"}},
+        "Estimated": false,
+        "Groups": []
+      },
+      {
+        "TimePeriod": {"Start": "2026-02-02", "End": "2026-02-03"},
+        "Total": {"UnblendedCost": {"Amount": "135.20", "Unit": "USD"}},
+        "Estimated": false,
+        "Groups": []
+      },
+      {
+        "TimePeriod": {"Start": "2026-02-03", "End": "2026-02-04"},
+        "Total": {"UnblendedCost": {"Amount": "98.75", "Unit": "USD"}},
+        "Estimated": false,
+        "Groups": []
+      },
+      {
+        "TimePeriod": {"Start": "2026-02-04", "End": "2026-02-05"},
+        "Total": {"UnblendedCost": {"Amount": "210.00", "Unit": "USD"}},
+        "Estimated": false,
+        "Groups": []
+      },
+      {
+        "TimePeriod": {"Start": "2026-02-05", "End": "2026-02-06"},
+        "Total": {"UnblendedCost": {"Amount": "115.30", "Unit": "USD"}},
+        "Estimated": false,
+        "Groups": []
+      }
+    ],
+    "ResponseMetadata": {}
+  },
+  "service_costs_current": {
+    "ResultsByTime": [
+      {
+        "TimePeriod": {"Start": "2026-02-08", "End": "2026-02-15"},
+        "Total": {},
+        "Estimated": false,
+        "Groups": [
+          {
+            "Keys": ["Amazon EC2"],
+            "Metrics": {"UnblendedCost": {"Amount": "450.00", "Unit": "USD"}}
+          },
+          {
+            "Keys": ["Amazon S3"],
+            "Metrics": {"UnblendedCost": {"Amount": "85.50", "Unit": "USD"}}
+          },
+          {
+            "Keys": ["Amazon RDS"],
+            "Metrics": {"UnblendedCost": {"Amount": "320.00", "Unit": "USD"}}
+          },
+          {
+            "Keys": ["AWS Lambda"],
+            "Metrics": {"UnblendedCost": {"Amount": "12.30", "Unit": "USD"}}
+          },
+          {
+            "Keys": ["Amazon CloudFront"],
+            "Metrics": {"UnblendedCost": {"Amount": "55.00", "Unit": "USD"}}
+          }
+        ]
+      }
+    ],
+    "ResponseMetadata": {}
+  },
+  "service_costs_prior": {
+    "ResultsByTime": [
+      {
+        "TimePeriod": {"Start": "2026-02-01", "End": "2026-02-08"},
+        "Total": {},
+        "Estimated": false,
+        "Groups": [
+          {
+            "Keys": ["Amazon EC2"],
+            "Metrics": {"UnblendedCost": {"Amount": "375.00", "Unit": "USD"}}
+          },
+          {
+            "Keys": ["Amazon S3"],
+            "Metrics": {"UnblendedCost": {"Amount": "82.00", "Unit": "USD"}}
+          },
+          {
+            "Keys": ["Amazon RDS"],
+            "Metrics": {"UnblendedCost": {"Amount": "320.00", "Unit": "USD"}}
+          },
+          {
+            "Keys": ["AWS Lambda"],
+            "Metrics": {"UnblendedCost": {"Amount": "5.00", "Unit": "USD"}}
+          }
+        ]
+      }
+    ],
+    "ResponseMetadata": {}
+  }
+}

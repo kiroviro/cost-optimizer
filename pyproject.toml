@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aws-cost-optimizer"
+version = "0.1.0"
+description = "AWS cost anomaly detection and recommendation CLI"
+requires-python = ">=3.11"
+dependencies = [
+    "boto3>=1.34",
+    "click>=8.1",
+    "rich>=13.0",
+    "pyyaml>=6.0",
+    "tenacity>=8.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-mock>=3.12",
+    "moto[ce]>=5.0",
+]
+
+[project.scripts]
+aws-cost-optimizer = "aws_cost_optimizer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

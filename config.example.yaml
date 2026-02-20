@@ -1,0 +1,17 @@
+# AWS Cost Optimizer Configuration
+# Copy this file to config.yaml and adjust for your environment.
+# config.yaml is gitignored — never commit it.
+
+# Number of days to look back when fetching cost data
+lookback_days: 30
+
+# Percentage change threshold to flag a service as a cost spike
+anomaly_threshold_pct: 20.0
+
+# How many top services to show in spend and growth tables
+top_n_services: 10
+
+# Services to exclude from all reports (e.g. credits, refunds, support)
+excluded_services:
+  - "Tax"
+  - "Support"
