@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
 
 
@@ -164,6 +164,26 @@ class TagCoverage:
     untagged_cost: float
     untagged_pct: float   # 0–100
     by_service: list[ServiceTagGap]  # sorted by untagged_cost descending
+
+
+# ── CloudTrail change correlation ─────────────────────────────────────────────
+
+@dataclass
+class ChangeEvent:
+    """A single infrastructure change event from CloudTrail."""
+    event_time: datetime
+    event_name: str
+    username: str
+    resources: list[str]  # resource names / ARNs
+
+
+@dataclass
+class CorrelatedAnomaly:
+    """A cost anomaly trend paired with the infrastructure changes that may explain it."""
+    trend: CostTrend
+    window_start: date
+    window_end: date
+    events: list[ChangeEvent]  # sorted by event_time descending
 
 
 def classify_recommendation_severity(

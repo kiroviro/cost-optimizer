@@ -11,10 +11,12 @@ from aws_cost_optimizer.analyzers.cost_trends import (
     forecast_month_end,
     top_movers,
 )
+from aws_cost_optimizer.analyzers.correlate import correlate_changes
 from aws_cost_optimizer.analyzers.llm import build_prompt
 from aws_cost_optimizer.analyzers.metrics import classify_metrics
 from aws_cost_optimizer.analyzers.recommendations import analyze_recommendations
 from aws_cost_optimizer.analyzers.tags import analyze_tag_coverage
+from aws_cost_optimizer.collectors.cloudtrail import CloudTrailCollector
 from aws_cost_optimizer.collectors.cloudwatch import SUPPORTED_SERVICES, CloudWatchCollector
 from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
 from aws_cost_optimizer.collectors.recommendations import RecommendationsCollector
@@ -24,6 +26,7 @@ from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, Severity, Servic
 from aws_cost_optimizer.reporters.llm import render_analysis_json, stream_analysis
 from aws_cost_optimizer.reporters.terminal import (
     render_alerts,
+    render_correlate,
     render_metrics,
     render_recommendations,
     render_report,
@@ -400,6 +403,81 @@ def tags(days: int | None, config_path: str | None, output: str) -> None:
     )
     coverages = analyze_tag_coverage(raw)
     render_tags(coverages, output)
+
+
+@main.command()
+@click.option(
+    "--mode",
+    type=click.Choice(["wow", "mom", "rolling"]),
+    default="rolling",
+    show_default=True,
+    help="Comparison mode: week-over-week, month-over-month, or rolling baseline.",
+)
+@click.option(
+    "--min-severity",
+    type=click.Choice(["LOW", "MEDIUM", "HIGH"]),
+    default="MEDIUM",
+    show_default=True,
+    help="Minimum anomaly severity to investigate.",
+)
+@click.option(
+    "--max-events",
+    default=10,
+    show_default=True,
+    type=int,
+    help="Maximum CloudTrail events to show per anomaly.",
+)
+@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
+@click.option(
+    "--output",
+    type=click.Choice(["terminal", "json"]),
+    default="terminal",
+    show_default=True,
+    help="Output format.",
+)
+def correlate(
+    mode: str,
+    min_severity: str,
+    max_events: int,
+    config_path: str | None,
+    output: str,
+) -> None:
+    """Detect cost anomalies and show the infrastructure changes that may explain them.
+
+    Runs the same anomaly detection as the `alerts` command, then for each
+    anomaly at or above min-severity, queries CloudTrail for cost-affecting
+    events (RunInstances, CreateDBInstance, etc.) in the same time window.
+
+    Requires CloudTrail management events to be enabled. Only covers the last
+    90 days (CloudTrail LookupEvents limit).
+    """
+    cfg = load_config(config_path)
+    today = date.today()
+    cost_collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
+
+    trends = _compute_alert_trends(
+        mode, today, cost_collector, cfg.severity_thresholds, cfg.baseline_window_weeks
+    )
+
+    min_sev = Severity(min_severity)
+    filtered = [t for t in trends if SEVERITY_RANK[t.severity] >= SEVERITY_RANK[min_sev]]
+
+    # CloudTrail window mirrors the current anomaly window.
+    if mode == "mom":
+        ct_start = today - timedelta(days=29)
+    else:  # wow and rolling both use a 7-day current window
+        ct_start = today - timedelta(days=6)
+    ct_end = today + timedelta(days=1)
+
+    ct_collector = CloudTrailCollector()
+    events_by_service: dict[str, list] = {}
+    for trend in filtered:
+        events_by_service[trend.service] = ct_collector.get_cost_events(
+            trend.service, ct_start, ct_end, max_events
+        )
+
+    correlated = correlate_changes(filtered, events_by_service, ct_start, ct_end)
+    render_correlate(correlated, mode, min_severity, output)
 
 
 @main.command()

@@ -9,6 +9,8 @@ from rich.text import Text
 from aws_cost_optimizer.models import (
     METRIC_STATUS_RANK,
     SEVERITY_RANK,
+    ChangeEvent,
+    CorrelatedAnomaly,
     CostTrend,
     DailyCost,
     MetricStatus,
@@ -626,5 +628,110 @@ def _render_tags_json(coverages: list[TagCoverage]) -> None:
                 "by_service": [_gap_to_dict(g) for g in c.by_service],
             }
             for c in coverages
+        ],
+    }, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Cost / CloudTrail correlation
+# ---------------------------------------------------------------------------
+
+def render_correlate(
+    correlated: list[CorrelatedAnomaly],
+    mode: str,
+    min_severity: str,
+    output_format: str = "terminal",
+) -> None:
+    if output_format == "json":
+        _render_correlate_json(correlated, mode, min_severity)
+        return
+    _render_correlate_terminal(correlated, mode, min_severity)
+
+
+def _render_correlate_terminal(
+    correlated: list[CorrelatedAnomaly],
+    mode: str,
+    min_severity: str,
+) -> None:
+    if not correlated:
+        console.print(Panel(
+            f"[green]No {min_severity}+ cost anomalies found (mode: {mode}).[/green]",
+            title="[bold cyan]Cost Change Correlation[/bold cyan]",
+            expand=False,
+        ))
+        return
+
+    for ca in correlated:
+        t = ca.trend
+        label, style = _SEVERITY_STYLES[t.severity]
+        sign = "+" if t.delta_pct >= 0 else ""
+        header = (
+            f"[{style}][{label}][/{style}]  {t.service}  "
+            f"{_fmt_cost(t.current_cost)} vs {_fmt_cost(t.prior_cost)} prior "
+            f"([bold]{sign}{t.delta_pct:.1f}%[/bold])"
+        )
+
+        if not ca.events:
+            body = Text(
+                "No cost-affecting changes found in CloudTrail for this window.",
+                style="dim",
+            )
+        else:
+            table = Table(show_header=True, header_style="bold magenta", box=None, padding=(0, 1))
+            table.add_column("Time (UTC)", style="dim", no_wrap=True)
+            table.add_column("Event", style="cyan")
+            table.add_column("User / Role")
+            table.add_column("Resources", style="dim")
+
+            for evt in ca.events:
+                table.add_row(
+                    evt.event_time.strftime("%Y-%m-%d %H:%M"),
+                    evt.event_name,
+                    evt.username or "—",
+                    ", ".join(evt.resources[:3]) or "—",
+                )
+            body = table  # type: ignore[assignment]
+
+        from rich.console import Group as RichGroup
+        from rich.text import Text as RichText
+        window_str = f"{ca.window_start} → {ca.window_end}  |  {len(ca.events)} change(s) found"
+        content = RichGroup(RichText(header), RichText(f"[dim]{window_str}[/dim]"), RichText(""), body)
+
+        console.print(Panel(
+            content,
+            title="[bold cyan]Cost Change Correlation[/bold cyan]",
+            expand=False,
+        ))
+
+
+def _render_correlate_json(
+    correlated: list[CorrelatedAnomaly],
+    mode: str,
+    min_severity: str,
+) -> None:
+    def _evt_to_dict(e: ChangeEvent) -> dict:
+        return {
+            "event_time": e.event_time.isoformat(),
+            "event_name": e.event_name,
+            "username": e.username,
+            "resources": e.resources,
+        }
+
+    print(json.dumps({
+        "schema_version": 1,
+        "mode": mode,
+        "min_severity": min_severity,
+        "correlations": [
+            {
+                "service": ca.trend.service,
+                "current_cost": ca.trend.current_cost,
+                "prior_cost": ca.trend.prior_cost,
+                "delta_pct": ca.trend.delta_pct,
+                "severity": ca.trend.severity.value,
+                "window_start": ca.window_start.isoformat(),
+                "window_end": ca.window_end.isoformat(),
+                "events": [_evt_to_dict(e) for e in ca.events],
+            }
+            for ca in correlated
         ],
     }, indent=2))
