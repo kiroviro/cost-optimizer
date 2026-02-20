@@ -2,11 +2,8 @@
 # Copy this file to config.yaml and adjust for your environment.
 # config.yaml is gitignored — never commit it.
 
-# Number of days to look back when fetching cost data
+# Number of days to look back when fetching cost data (report command)
 lookback_days: 30
-
-# Percentage change threshold to flag a service as a cost spike
-anomaly_threshold_pct: 20.0
 
 # How many top services to show in spend and growth tables
 top_n_services: 10
@@ -15,3 +12,15 @@ top_n_services: 10
 excluded_services:
   - "Tax"
   - "Support"
+
+# Number of prior weeks used to compute the rolling baseline (alerts --mode rolling)
+baseline_window_weeks: 4
+
+# Thresholds for classifying anomaly severity.
+# A service reaches a level if EITHER the % change OR the absolute $ change meets the threshold.
+# Only upward cost movements can be MEDIUM or HIGH.
+severity_thresholds:
+  medium_pct: 20.0       # % change → at least MEDIUM
+  high_pct: 50.0         # % change → HIGH
+  medium_dollars: 500.0  # absolute $ increase → at least MEDIUM
+  high_dollars: 2000.0   # absolute $ increase → HIGH

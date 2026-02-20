@@ -1,7 +1,23 @@
 import calendar
 from datetime import date
 
-from aws_cost_optimizer.models import CostTrend, DailyCost, ServiceCost
+from aws_cost_optimizer.models import CostTrend, DailyCost, ServiceCost, Severity, SeverityThresholds
+
+
+def _classify_severity(
+    delta_pct: float, delta_dollars: float, thresholds: SeverityThresholds
+) -> Severity:
+    """Classify severity using the higher of % change or absolute $ change.
+
+    Only upward cost movements (delta_dollars > 0) can be MEDIUM or HIGH.
+    """
+    if delta_dollars <= 0:
+        return Severity.LOW
+    if delta_pct >= thresholds.high_pct or delta_dollars >= thresholds.high_dollars:
+        return Severity.HIGH
+    if delta_pct >= thresholds.medium_pct or delta_dollars >= thresholds.medium_dollars:
+        return Severity.MEDIUM
+    return Severity.LOW
 
 
 def compute_mtd(daily_costs: list[DailyCost]) -> float:
@@ -14,13 +30,14 @@ def compute_mtd(daily_costs: list[DailyCost]) -> float:
 def compute_period_delta(
     services_current: list[ServiceCost],
     services_prior: list[ServiceCost],
-    anomaly_threshold_pct: float = 20.0,
+    thresholds: SeverityThresholds | None = None,
 ) -> list[CostTrend]:
     """Compare current-period service costs against a prior period.
 
     Services present only in the current period are included with prior_cost=0.
     Services present only in the prior period are omitted (they stopped spending).
     """
+    thresholds = thresholds or SeverityThresholds()
     prior_by_service: dict[str, float] = {sc.service: sc.cost for sc in services_prior}
     current_by_service: dict[str, float] = {}
     for sc in services_current:
@@ -35,14 +52,14 @@ def compute_period_delta(
         else:
             delta_pct = ((current_cost - prior_cost) / prior_cost) * 100.0
 
-        is_spike = delta_pct >= anomaly_threshold_pct
+        severity = _classify_severity(delta_pct, current_cost - prior_cost, thresholds)
         trends.append(
             CostTrend(
                 service=service,
                 current_cost=current_cost,
                 prior_cost=prior_cost,
                 delta_pct=delta_pct,
-                is_spike=is_spike,
+                severity=severity,
             )
         )
 

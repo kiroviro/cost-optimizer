@@ -49,12 +49,19 @@ class CostExplorerCollector:
         return results
 
     @retry(**_RETRY)
-    def get_service_costs(self, start: date, end: date) -> list[ServiceCost]:
-        """Fetch spend grouped by AWS service for the given date range (end is exclusive)."""
+    def get_service_costs(
+        self, start: date, end: date, granularity: str = "MONTHLY"
+    ) -> list[ServiceCost]:
+        """Fetch spend grouped by AWS service for the given date range (end is exclusive).
+
+        Args:
+            granularity: "MONTHLY" (default, for report command) or "DAILY"
+                (for WoW/MoM/rolling anomaly detection over sub-month windows).
+        """
         results: list[ServiceCost] = []
         base_kwargs = {
             "TimePeriod": {"Start": start.isoformat(), "End": end.isoformat()},
-            "Granularity": "MONTHLY",
+            "Granularity": granularity,
             "Metrics": ["UnblendedCost"],
             "GroupBy": [{"Type": "DIMENSION", "Key": "SERVICE"}],
         }

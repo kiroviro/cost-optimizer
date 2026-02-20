@@ -1,7 +1,9 @@
+import sys
 from datetime import date, timedelta
 
 import click
 
+from aws_cost_optimizer.analyzers.anomaly import compute_rolling_baseline
 from aws_cost_optimizer.analyzers.cost_trends import (
     compute_mtd,
     compute_period_delta,
@@ -10,7 +12,8 @@ from aws_cost_optimizer.analyzers.cost_trends import (
 )
 from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
 from aws_cost_optimizer.config import load_config
-from aws_cost_optimizer.reporters.terminal import render_report
+from aws_cost_optimizer.models import Severity
+from aws_cost_optimizer.reporters.terminal import render_alerts, render_report
 
 
 def _date_range(today: date, lookback: int) -> tuple[date, date, date]:
@@ -53,11 +56,7 @@ def report(days: int | None, config_path: str | None, output: str) -> None:
     services_current = collector.get_service_costs(current_start, end)
     services_prior = collector.get_service_costs(prior_start, current_start)
 
-    trends = compute_period_delta(
-        services_current,
-        services_prior,
-        anomaly_threshold_pct=cfg.anomaly_threshold_pct,
-    )
+    trends = compute_period_delta(services_current, services_prior, cfg.severity_thresholds)
     by_spend, by_growth = top_movers(trends, cfg.top_n_services)
     mtd = compute_mtd(daily_costs)
     forecast = forecast_month_end(daily_costs)
@@ -71,3 +70,77 @@ def report(days: int | None, config_path: str | None, output: str) -> None:
         days=lookback,
         output_format=output,
     )
+
+
+@main.command()
+@click.option(
+    "--mode",
+    type=click.Choice(["wow", "mom", "rolling"]),
+    default="rolling",
+    show_default=True,
+    help="Comparison mode: week-over-week, month-over-month, or rolling baseline.",
+)
+@click.option(
+    "--min-severity",
+    type=click.Choice(["LOW", "MEDIUM", "HIGH"]),
+    default="MEDIUM",
+    show_default=True,
+    help="Minimum severity level to include in output.",
+)
+@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
+@click.option(
+    "--output",
+    type=click.Choice(["terminal", "json"]),
+    default="terminal",
+    show_default=True,
+    help="Output format.",
+)
+def alerts(mode: str, min_severity: str, config_path: str | None, output: str) -> None:
+    """Detect cost anomalies. Exits non-zero if MEDIUM or HIGH anomalies are found.
+
+    Modes:
+      wow     — compare last 7 days to prior 7 days
+      mom     — compare last 30 days to prior 30 days
+      rolling — compare last 7 days to average of prior N weeks (see baseline_window_weeks)
+    """
+    cfg = load_config(config_path)
+    today = date.today()
+    collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
+
+    if mode == "wow":
+        end = today + timedelta(days=1)
+        current_start = today - timedelta(days=6)
+        prior_start = current_start - timedelta(days=7)
+        current = collector.get_service_costs(current_start, end, granularity="DAILY")
+        prior = collector.get_service_costs(prior_start, current_start, granularity="DAILY")
+        trends = compute_period_delta(current, prior, cfg.severity_thresholds)
+
+    elif mode == "mom":
+        end = today + timedelta(days=1)
+        current_start = today - timedelta(days=29)
+        prior_start = current_start - timedelta(days=30)
+        current = collector.get_service_costs(current_start, end, granularity="DAILY")
+        prior = collector.get_service_costs(prior_start, current_start, granularity="DAILY")
+        trends = compute_period_delta(current, prior, cfg.severity_thresholds)
+
+    else:  # rolling
+        end = today + timedelta(days=1)
+        current_start = today - timedelta(days=6)
+        current = collector.get_service_costs(current_start, end, granularity="DAILY")
+        prior_weeks = []
+        for i in range(cfg.baseline_window_weeks):
+            w_end = current_start - timedelta(days=7 * i)
+            w_start = w_end - timedelta(days=7)
+            prior_weeks.append(
+                collector.get_service_costs(w_start, w_end, granularity="DAILY")
+            )
+        trends = compute_rolling_baseline(current, prior_weeks, cfg.severity_thresholds)
+
+    severity_order = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2}
+    min_sev = Severity(min_severity)
+    filtered = [t for t in trends if severity_order[t.severity] >= severity_order[min_sev]]
+
+    render_alerts(filtered, mode, min_severity, output)
+
+    if any(t.severity in (Severity.MEDIUM, Severity.HIGH) for t in filtered):
+        sys.exit(1)

@@ -4,16 +4,17 @@ from datetime import date
 import pytest
 
 from aws_cost_optimizer.analyzers.cost_trends import (
+    _classify_severity,
     compute_mtd,
     compute_period_delta,
     forecast_month_end,
     top_movers,
 )
-from aws_cost_optimizer.models import CostTrend, DailyCost, ServiceCost
+from aws_cost_optimizer.models import CostTrend, DailyCost, ServiceCost, Severity, SeverityThresholds
 
 
 # ---------------------------------------------------------------------------
-# Helpers
+# Helpers / fixtures
 # ---------------------------------------------------------------------------
 
 def make_daily(d: str, cost: float) -> DailyCost:
@@ -48,6 +49,50 @@ def freeze_date(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# _classify_severity
+# ---------------------------------------------------------------------------
+
+class TestClassifySeverity:
+    def setup_method(self):
+        self.t = SeverityThresholds(
+            medium_pct=20.0, high_pct=50.0,
+            medium_dollars=500.0, high_dollars=2000.0,
+        )
+
+    def test_negative_delta_is_low(self):
+        assert _classify_severity(-30.0, -100.0, self.t) == Severity.LOW
+
+    def test_zero_delta_is_low(self):
+        assert _classify_severity(0.0, 0.0, self.t) == Severity.LOW
+
+    def test_pct_triggers_medium(self):
+        # 25% pct, $10 abs — pct alone exceeds medium_pct
+        assert _classify_severity(25.0, 10.0, self.t) == Severity.MEDIUM
+
+    def test_dollars_triggers_medium(self):
+        # 5% pct, $600 abs — dollars alone exceed medium_dollars
+        assert _classify_severity(5.0, 600.0, self.t) == Severity.MEDIUM
+
+    def test_pct_triggers_high(self):
+        # 55% pct, $100 abs — pct alone exceeds high_pct
+        assert _classify_severity(55.0, 100.0, self.t) == Severity.HIGH
+
+    def test_dollars_triggers_high(self):
+        # 10% pct, $2500 abs — dollars alone exceed high_dollars
+        assert _classify_severity(10.0, 2500.0, self.t) == Severity.HIGH
+
+    def test_below_all_thresholds_is_low(self):
+        # 15% pct, $200 abs — below medium on both axes
+        assert _classify_severity(15.0, 200.0, self.t) == Severity.LOW
+
+    def test_exactly_at_medium_pct_boundary(self):
+        assert _classify_severity(20.0, 10.0, self.t) == Severity.MEDIUM
+
+    def test_just_below_medium_pct_boundary(self):
+        assert _classify_severity(19.99, 10.0, self.t) == Severity.LOW
+
+
+# ---------------------------------------------------------------------------
 # compute_mtd
 # ---------------------------------------------------------------------------
 
@@ -77,10 +122,11 @@ class TestComputeMtd:
 # ---------------------------------------------------------------------------
 
 class TestComputePeriodDelta:
-    def test_basic_increase_flags_spike(self):
+    def test_basic_increase_is_medium(self):
+        # EC2: $375 → $450 (+20%, +$75). 20% >= medium_pct → MEDIUM via pct.
         current = [make_service("EC2", 450.0)]
         prior = [make_service("EC2", 375.0)]
-        trends = compute_period_delta(current, prior, anomaly_threshold_pct=20.0)
+        trends = compute_period_delta(current, prior)
 
         assert len(trends) == 1
         t = trends[0]
@@ -88,39 +134,42 @@ class TestComputePeriodDelta:
         assert t.current_cost == pytest.approx(450.0)
         assert t.prior_cost == pytest.approx(375.0)
         assert t.delta_pct == pytest.approx(20.0)
-        assert t.is_spike is True
+        assert t.severity == Severity.MEDIUM
 
-    def test_new_service_treated_as_100_pct_growth(self):
+    def test_large_increase_is_high(self):
+        # EC2: $1000 → $1600 (+60%, +$600). 60% >= high_pct AND $600 >= medium_dollars.
+        current = [make_service("EC2", 1600.0)]
+        prior = [make_service("EC2", 1000.0)]
+        trends = compute_period_delta(current, prior)
+        assert trends[0].severity == Severity.HIGH
+
+    def test_new_service_is_high(self):
+        # CloudFront $0 → $55: delta_pct=100 >= high_pct(50) → HIGH via pct.
+        # New services always hit HIGH because delta_pct is set to 100%.
         current = [make_service("CloudFront", 55.0)]
         prior = []
-        trends = compute_period_delta(current, prior, anomaly_threshold_pct=20.0)
+        trends = compute_period_delta(current, prior)
 
         assert len(trends) == 1
-        t = trends[0]
-        assert t.prior_cost == pytest.approx(0.0)
-        assert t.delta_pct == pytest.approx(100.0)
-        assert t.is_spike is True
+        assert trends[0].prior_cost == pytest.approx(0.0)
+        assert trends[0].delta_pct == pytest.approx(100.0)
+        assert trends[0].severity == Severity.HIGH
 
-    def test_no_change_not_spike(self):
+    def test_no_change_is_low(self):
         current = [make_service("RDS", 320.0)]
         prior = [make_service("RDS", 320.0)]
-        trends = compute_period_delta(current, prior, anomaly_threshold_pct=20.0)
+        trends = compute_period_delta(current, prior)
+        assert trends[0].severity == Severity.LOW
 
-        assert trends[0].delta_pct == pytest.approx(0.0)
-        assert trends[0].is_spike is False
-
-    def test_decrease_not_spike(self):
+    def test_decrease_is_low(self):
         current = [make_service("Lambda", 5.0)]
         prior = [make_service("Lambda", 10.0)]
-        trends = compute_period_delta(current, prior, anomaly_threshold_pct=20.0)
-
+        trends = compute_period_delta(current, prior)
         assert trends[0].delta_pct == pytest.approx(-50.0)
-        assert trends[0].is_spike is False
+        assert trends[0].severity == Severity.LOW
 
     def test_service_only_in_prior_omitted(self):
-        current = []
-        prior = [make_service("EC2", 375.0)]
-        trends = compute_period_delta(current, prior)
+        trends = compute_period_delta([], [make_service("EC2", 375.0)])
         assert trends == []
 
     def test_multiple_services(self):
@@ -133,27 +182,27 @@ class TestComputePeriodDelta:
             make_service("EC2", 375.0),
             make_service("S3", 82.0),
         ]
-        trends = compute_period_delta(current, prior, anomaly_threshold_pct=20.0)
+        trends = compute_period_delta(current, prior)
         by_service = {t.service: t for t in trends}
-
         assert set(by_service.keys()) == {"EC2", "S3", "Lambda"}
         assert by_service["Lambda"].prior_cost == pytest.approx(0.0)
-        assert by_service["Lambda"].is_spike is True
+        assert by_service["Lambda"].severity == Severity.HIGH  # 100% pct growth >= high_pct
 
-    def test_threshold_boundary_below_not_spike(self):
-        # 19.9% growth — just under the 20% threshold
-        current = [make_service("EC2", 374.625)]
-        prior = [make_service("EC2", 312.96)]  # ~19.7% growth
-        trends = compute_period_delta(current, prior, anomaly_threshold_pct=20.0)
-        assert trends[0].is_spike is False
+    def test_custom_thresholds(self):
+        # With very high thresholds, even a big increase stays LOW.
+        thresholds = SeverityThresholds(medium_pct=200.0, high_pct=500.0,
+                                        medium_dollars=10_000.0, high_dollars=50_000.0)
+        current = [make_service("EC2", 450.0)]
+        prior = [make_service("EC2", 375.0)]
+        trends = compute_period_delta(current, prior, thresholds)
+        assert trends[0].severity == Severity.LOW
 
     def test_negligible_prior_cost_treated_as_new_service(self):
-        # prior_cost is effectively zero — should not produce absurd delta_pct
         current = [make_service("EC2", 100.0)]
         prior = [make_service("EC2", 0.0)]
-        trends = compute_period_delta(current, prior, anomaly_threshold_pct=20.0)
+        trends = compute_period_delta(current, prior)
         assert trends[0].delta_pct == pytest.approx(100.0)
-        assert trends[0].is_spike is True
+        assert trends[0].severity == Severity.HIGH  # 100% pct >= high_pct
 
 
 # ---------------------------------------------------------------------------
@@ -162,12 +211,13 @@ class TestComputePeriodDelta:
 
 class TestTopMovers:
     def _make_trend(self, service: str, cost: float, delta: float) -> CostTrend:
+        sev = Severity.HIGH if delta >= 50 else Severity.MEDIUM if delta >= 20 else Severity.LOW
         return CostTrend(
             service=service,
             current_cost=cost,
             prior_cost=0.0,
             delta_pct=delta,
-            is_spike=delta >= 20.0,
+            severity=sev,
         )
 
     def test_returns_top_n_by_spend(self):
@@ -208,17 +258,14 @@ class TestTopMovers:
 
 class TestForecastMonthEnd:
     def test_linear_extrapolation(self, freeze_date):
-        # 10 days into a 28-day month, $100/day avg → forecast $2800
         freeze_date(date(2026, 2, 10))
         costs = [make_daily(f"2026-02-{d:02d}", 100.0) for d in range(1, 11)]
         result = forecast_month_end(costs)
-        # 10 days elapsed, $1000 total → avg $100/day × 28 days = $2800
         assert result == pytest.approx(2800.0)
 
     def test_returns_none_with_fewer_than_2_points(self, freeze_date):
         freeze_date(date(2026, 2, 5))
-        costs = [make_daily("2026-02-05", 100.0)]
-        assert forecast_month_end(costs) is None
+        assert forecast_month_end([make_daily("2026-02-05", 100.0)]) is None
 
     def test_returns_none_with_empty_list(self, freeze_date):
         freeze_date(date(2026, 2, 5))
@@ -227,16 +274,14 @@ class TestForecastMonthEnd:
     def test_ignores_prior_month_data(self, freeze_date):
         freeze_date(date(2026, 2, 5))
         costs = [
-            make_daily("2026-01-31", 9999.0),  # should be excluded
+            make_daily("2026-01-31", 9999.0),
             make_daily("2026-02-01", 50.0),
             make_daily("2026-02-02", 50.0),
             make_daily("2026-02-03", 50.0),
             make_daily("2026-02-04", 50.0),
             make_daily("2026-02-05", 50.0),
         ]
-        result = forecast_month_end(costs)
-        # 5 days elapsed, $250 total → avg $50/day × 28 = $1400
-        assert result == pytest.approx(1400.0)
+        assert forecast_month_end(costs) == pytest.approx(1400.0)
 
     def test_exactly_two_points_does_not_return_none(self, freeze_date):
         freeze_date(date(2026, 2, 2))
