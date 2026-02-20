@@ -13,6 +13,7 @@ dependencies = [
     "rich>=13.0",
     "pyyaml>=6.0",
     "tenacity>=8.2",
+    "anthropic>=0.40",
 ]
 
 [project.optional-dependencies]
