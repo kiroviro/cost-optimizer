@@ -6,7 +6,15 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, DailyCost, Severity
+from aws_cost_optimizer.models import (
+    METRIC_STATUS_RANK,
+    SEVERITY_RANK,
+    CostTrend,
+    DailyCost,
+    MetricStatus,
+    MetricSummary,
+    Severity,
+)
 
 console = Console()
 
@@ -35,9 +43,13 @@ def _fmt_delta(delta_pct: float) -> Text:
     return Text(label)
 
 
-def _severity_badge(severity: Severity) -> Text:
-    label, style = _SEVERITY_STYLES[severity]
+def _badge(value: Severity | MetricStatus, style_map: dict) -> Text:
+    label, style = style_map[value]
     return Text(label, style=style)
+
+
+def _severity_badge(severity: Severity) -> Text:
+    return _badge(severity, _SEVERITY_STYLES)
 
 
 def _trend_to_dict(t: CostTrend) -> dict:
@@ -253,3 +265,174 @@ def _render_alerts_json(
         "anomalies": [_trend_to_dict(t) for t in trends],
     }
     print(json.dumps(output, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Metrics (CloudWatch)
+# ---------------------------------------------------------------------------
+
+_STATUS_STYLES: dict[MetricStatus, tuple[str, str]] = {
+    MetricStatus.CRITICAL: ("CRIT", "bold red"),
+    MetricStatus.WARNING: ("WARN", "yellow"),
+    MetricStatus.HEALTHY: ("OK", "green"),
+}
+
+
+def _status_badge(status: MetricStatus) -> Text:
+    return _badge(status, _STATUS_STYLES)
+
+
+def _fmt_metric(value: float, unit: str) -> str:
+    if unit == "Percent":
+        return f"{value:.1f}%"
+    if unit == "Bytes":
+        return _fmt_bytes(value)
+    if unit == "Milliseconds":
+        return f"{value:.0f} ms"
+    if unit == "Count/Second":
+        return f"{value:.2f}/s"
+    if unit == "Seconds":
+        return f"{value:.3f} s"
+    if unit == "Count":
+        return f"{value:,.0f}"
+    return f"{value:.2f}"
+
+
+def _fmt_bytes(b: float) -> str:
+    for suffix in ("B", "KB", "MB", "GB", "TB"):
+        if abs(b) < 1024:
+            return f"{b:.1f} {suffix}"
+        b /= 1024
+    return f"{b:.1f} PB"
+
+
+def render_metrics(
+    summaries: list[MetricSummary],
+    window: str,
+    services: list[str],
+    output_format: str = "terminal",
+    show_breakdown: bool = True,
+) -> None:
+    if output_format == "json":
+        _render_metrics_json(summaries, window, services)
+        return
+    _render_metrics_terminal(summaries, window, services, show_breakdown)
+
+
+def _render_metrics_terminal(
+    summaries: list[MetricSummary],
+    window: str,
+    services: list[str],
+    show_breakdown: bool,
+) -> None:
+    fleet = [s for s in summaries if s.resource_id is None]
+    per_resource = [s for s in summaries if s.resource_id is not None]
+
+    # Fleet overview table
+    table = Table(
+        title=f"Fleet Overview  (window: {window})",
+        show_header=True,
+        header_style="bold magenta",
+    )
+    table.add_column("Service", style="cyan", no_wrap=True)
+    table.add_column("Metric", no_wrap=True)
+    table.add_column("Avg", justify="right")
+    table.add_column("Max", justify="right")
+    table.add_column("Min", justify="right")
+    table.add_column("Status", justify="center")
+
+    for s in sorted(fleet, key=lambda x: (x.service, x.metric_name)):
+        table.add_row(
+            s.service,
+            s.metric_name,
+            _fmt_metric(s.avg, s.unit),
+            _fmt_metric(s.max, s.unit),
+            _fmt_metric(s.min, s.unit),
+            _status_badge(s.status),
+        )
+
+    console.print(table)
+
+    critical = sum(1 for s in fleet if s.status == MetricStatus.CRITICAL)
+    warning = sum(1 for s in fleet if s.status == MetricStatus.WARNING)
+    if critical or warning:
+        console.print(
+            f"[bold red]{critical} CRITICAL[/bold red]  "
+            f"[yellow]{warning} WARNING[/yellow] — "
+            "review resource sizing or recent deployments.\n"
+        )
+    else:
+        console.print("[green]✓ All fleet metrics within healthy thresholds.[/green]\n")
+
+    if not show_breakdown or not per_resource:
+        return
+
+    # Per-resource breakdown, grouped by service
+    by_service: dict[str, list[MetricSummary]] = {}
+    for s in per_resource:
+        by_service.setdefault(s.service, []).append(s)
+
+    for svc, items in sorted(by_service.items()):
+        # Pivot: resource_id → metric_name → MetricSummary
+        by_resource: dict[str, dict[str, MetricSummary]] = {}
+        for item in items:
+            by_resource.setdefault(item.resource_id, {})[item.metric_name] = item  # type: ignore[index]
+        # Preserve metric column order (dict.fromkeys deduplicates while keeping insertion order).
+        metrics_seen = list(dict.fromkeys(item.metric_name for item in items))
+
+        breakdown_table = Table(
+            title=f"{svc} — Per-Resource Breakdown",
+            show_header=True,
+            header_style="bold magenta",
+        )
+        breakdown_table.add_column("Resource", style="cyan", no_wrap=True)
+        for mname in metrics_seen:
+            breakdown_table.add_column(mname, justify="right")
+        breakdown_table.add_column("Status", justify="center")
+
+        for rid, metric_map in sorted(by_resource.items()):
+            # Display as "name (id)" when name differs from id
+            first = next(iter(metric_map.values()))
+            label = (
+                f"{first.resource_name} ({rid})"
+                if first.resource_name and first.resource_name != rid
+                else rid
+            )
+            row_status = max(
+                (m.status for m in metric_map.values()),
+                key=lambda st: METRIC_STATUS_RANK[st],
+            )
+            cells: list[str | Text] = [label]
+            for mname in metrics_seen:
+                m = metric_map.get(mname)
+                cells.append(_fmt_metric(m.avg, m.unit) if m else "—")
+            cells.append(_status_badge(row_status))
+            breakdown_table.add_row(*cells)
+
+        console.print(breakdown_table)
+        console.print()
+
+
+def _render_metrics_json(
+    summaries: list[MetricSummary], window: str, services: list[str]
+) -> None:
+    def _to_dict(s: MetricSummary) -> dict:
+        return {
+            "service": s.service,
+            "metric_name": s.metric_name,
+            "unit": s.unit,
+            "avg": s.avg,
+            "max": s.max,
+            "min": s.min,
+            "resource_id": s.resource_id,
+            "resource_name": s.resource_name,
+            "status": s.status.value,
+        }
+
+    print(json.dumps({
+        "schema_version": 1,
+        "window": window,
+        "services": services,
+        "fleet": [_to_dict(s) for s in summaries if s.resource_id is None],
+        "resources": [_to_dict(s) for s in summaries if s.resource_id is not None],
+    }, indent=2))

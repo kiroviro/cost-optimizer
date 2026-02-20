@@ -24,3 +24,24 @@ severity_thresholds:
   high_pct: 50.0         # % change → HIGH
   medium_dollars: 500.0  # absolute $ increase → at least MEDIUM
   high_dollars: 2000.0   # absolute $ increase → HIGH
+
+# ── metrics command ─────────────────────────────────────────────────────────
+
+# Default lookback window for `metrics` command.
+# Choices: 1d, 3d, 7d, 2w, 1m, 1q
+metric_window: 7d
+
+# Services to include when no --service flag is passed.
+# Supported: ec2, rds, lambda, alb, eks, ebs, s3, natgateway, cloudfront
+metrics_services:
+  - ec2
+  - rds
+  - lambda
+  - alb
+
+# Thresholds for HEALTHY / WARNING / CRITICAL classification.
+metric_thresholds:
+  warning_pct: 60.0          # avg utilization % → WARNING
+  critical_pct: 80.0         # avg utilization % → CRITICAL
+  warning_error_rate: 1.0    # TotalErrorRate % → WARNING
+  critical_error_rate: 5.0   # TotalErrorRate % → CRITICAL

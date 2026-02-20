@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
 
@@ -66,3 +66,43 @@ class CostTrend:
     prior_cost: float
     delta_pct: float
     severity: Severity
+
+
+class MetricStatus(str, Enum):
+    HEALTHY = "HEALTHY"
+    WARNING = "WARNING"
+    CRITICAL = "CRITICAL"
+
+
+# Ascending rank used for metric status comparisons and per-resource row sorting.
+METRIC_STATUS_RANK: dict["MetricStatus", int] = {
+    MetricStatus.HEALTHY: 0,
+    MetricStatus.WARNING: 1,
+    MetricStatus.CRITICAL: 2,
+}
+
+
+@dataclass
+class MetricThresholds:
+    """Thresholds for classifying CloudWatch utilization metrics."""
+    warning_pct: float = 60.0
+    critical_pct: float = 80.0
+    warning_error_rate: float = 1.0
+    critical_error_rate: float = 5.0
+
+
+@dataclass
+class MetricSummary:
+    """Aggregated CloudWatch metric for a service or individual resource.
+
+    resource_id is None for fleet-level aggregates (one row per service+metric).
+    """
+    service: str          # e.g. "EC2", "RDS"
+    metric_name: str      # e.g. "CPUUtilization"
+    unit: str             # e.g. "Percent", "Count", "Bytes"
+    avg: float
+    max: float
+    min: float
+    resource_id: str | None = None    # None → fleet aggregate
+    resource_name: str | None = None  # human-readable (Name tag, function name…)
+    status: MetricStatus = field(default=MetricStatus.HEALTHY)

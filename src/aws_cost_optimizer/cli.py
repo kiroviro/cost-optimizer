@@ -10,10 +10,12 @@ from aws_cost_optimizer.analyzers.cost_trends import (
     forecast_month_end,
     top_movers,
 )
+from aws_cost_optimizer.analyzers.metrics import classify_metrics
+from aws_cost_optimizer.collectors.cloudwatch import SUPPORTED_SERVICES, CloudWatchCollector
 from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
 from aws_cost_optimizer.config import load_config
 from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, Severity, SeverityThresholds
-from aws_cost_optimizer.reporters.terminal import render_alerts, render_report
+from aws_cost_optimizer.reporters.terminal import render_alerts, render_metrics, render_report
 
 
 def _compute_alert_trends(
@@ -154,3 +156,67 @@ def alerts(mode: str, min_severity: str, config_path: str | None, output: str) -
 
     if any(t.severity in (Severity.MEDIUM, Severity.HIGH) for t in filtered):
         sys.exit(1)
+
+
+@main.command()
+@click.option(
+    "--service",
+    "services",
+    multiple=True,
+    type=click.Choice([*SUPPORTED_SERVICES, "all"]),
+    help=(
+        "Services to include. Repeat for multiple (e.g. --service ec2 --service rds). "
+        "Defaults to metrics_services in config. Use 'all' for every supported service."
+    ),
+)
+@click.option(
+    "--window",
+    type=click.Choice(["1d", "3d", "7d", "2w", "1m", "1q"]),
+    default=None,
+    show_default=True,
+    help="Metric lookback window (overrides config metric_window).",
+)
+@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
+@click.option(
+    "--output",
+    type=click.Choice(["terminal", "json"]),
+    default="terminal",
+    show_default=True,
+    help="Output format.",
+)
+@click.option(
+    "--breakdown/--no-breakdown",
+    default=True,
+    show_default=True,
+    help="Show per-resource breakdown tables below the fleet overview.",
+)
+def metrics(
+    services: tuple[str, ...],
+    window: str | None,
+    config_path: str | None,
+    output: str,
+    breakdown: bool,
+) -> None:
+    """Show CloudWatch utilization metrics for AWS resources.
+
+    Fetches per-resource and fleet-aggregate metrics for the selected services
+    and classifies them as HEALTHY / WARNING / CRITICAL.
+
+    Windows: 1d, 3d, 7d (default), 2w, 1m, 1q
+    """
+    cfg = load_config(config_path)
+
+    if not services:
+        effective_services = cfg.metrics_services
+    elif "all" in services:
+        effective_services = SUPPORTED_SERVICES
+    else:
+        effective_services = list(services)
+
+    effective_window = window or cfg.metric_window
+
+    collector = CloudWatchCollector()
+    summaries = collector.get_metrics(effective_services, effective_window)
+    classify_metrics(summaries, cfg.metric_thresholds)
+
+    render_metrics(summaries, effective_window, effective_services, output, breakdown)
