@@ -1,3 +1,4 @@
+import calendar
 from datetime import date
 
 from aws_cost_optimizer.models import CostTrend, DailyCost, ServiceCost
@@ -7,9 +8,7 @@ def compute_mtd(daily_costs: list[DailyCost]) -> float:
     """Sum costs from the first of the current month through today."""
     today = date.today()
     month_start = today.replace(day=1)
-    return sum(
-        dc.total_cost for dc in daily_costs if dc.date >= month_start
-    )
+    return sum(dc.total_cost for dc in daily_costs if dc.date >= month_start)
 
 
 def compute_period_delta(
@@ -30,8 +29,8 @@ def compute_period_delta(
     trends: list[CostTrend] = []
     for service, current_cost in current_by_service.items():
         prior_cost = prior_by_service.get(service, 0.0)
-        if prior_cost == 0.0:
-            # New service — treat as infinite growth but represent as 100% for display
+        if prior_cost <= 0.0:
+            # New service or negligible prior spend — treat as 100% growth for display
             delta_pct = 100.0 if current_cost > 0 else 0.0
         else:
             delta_pct = ((current_cost - prior_cost) / prior_cost) * 100.0
@@ -66,8 +65,6 @@ def forecast_month_end(daily_costs: list[DailyCost]) -> float | None:
     """
     today = date.today()
     month_start = today.replace(day=1)
-    import calendar
-
     days_in_month = calendar.monthrange(today.year, today.month)[1]
 
     mtd_costs = sorted(

@@ -27,6 +27,10 @@ def _fmt_delta(delta_pct: float) -> Text:
     return Text(label)
 
 
+def _spike_marker(is_spike: bool) -> Text:
+    return Text("YES", style="bold red") if is_spike else Text("no")
+
+
 def render_report(
     daily_costs: list[DailyCost],
     top_by_spend: list[CostTrend],
@@ -104,7 +108,7 @@ def _render_top_movers(top_by_growth: list[CostTrend]) -> None:
     table.add_column("Spike?", justify="center")
 
     for trend in top_by_growth:
-        spike_marker = Text("YES", style="bold red") if trend.is_spike else Text("no")
+        spike_marker = _spike_marker(trend.is_spike)
         table.add_row(
             trend.service,
             _fmt_cost(trend.current_cost),

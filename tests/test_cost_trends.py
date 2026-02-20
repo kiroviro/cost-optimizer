@@ -30,19 +30,30 @@ def make_service(service: str, cost: float, start: str = "2026-02-01", end: str 
     )
 
 
+def fake_date(today: date) -> type:
+    """Return a drop-in replacement for the `date` class with a fixed today()."""
+    return type("FakeDate", (), {
+        "today": staticmethod(lambda: today),
+        "fromisoformat": staticmethod(date.fromisoformat),
+        "replace": date.replace,
+    })
+
+
+@pytest.fixture
+def freeze_date(monkeypatch):
+    """Fixture: freeze_date(date(2026, 2, 10)) pins date.today() in cost_trends."""
+    def _freeze(d: date) -> None:
+        monkeypatch.setattr("aws_cost_optimizer.analyzers.cost_trends.date", fake_date(d))
+    return _freeze
+
+
 # ---------------------------------------------------------------------------
 # compute_mtd
 # ---------------------------------------------------------------------------
 
 class TestComputeMtd:
-    def test_sums_only_current_month(self, monkeypatch):
-        monkeypatch.setattr(
-            "aws_cost_optimizer.analyzers.cost_trends.date",
-            type("FakeDate", (), {
-                "today": staticmethod(lambda: date(2026, 2, 10)),
-                "fromisoformat": staticmethod(date.fromisoformat),
-            }),
-        )
+    def test_sums_only_current_month(self, freeze_date):
+        freeze_date(date(2026, 2, 10))
         costs = [
             make_daily("2026-01-31", 999.0),  # prior month — excluded
             make_daily("2026-02-01", 100.0),
@@ -51,24 +62,12 @@ class TestComputeMtd:
         ]
         assert compute_mtd(costs) == pytest.approx(350.0)
 
-    def test_empty_list_returns_zero(self, monkeypatch):
-        monkeypatch.setattr(
-            "aws_cost_optimizer.analyzers.cost_trends.date",
-            type("FakeDate", (), {
-                "today": staticmethod(lambda: date(2026, 2, 10)),
-                "fromisoformat": staticmethod(date.fromisoformat),
-            }),
-        )
+    def test_empty_list_returns_zero(self, freeze_date):
+        freeze_date(date(2026, 2, 10))
         assert compute_mtd([]) == pytest.approx(0.0)
 
-    def test_all_prior_month_returns_zero(self, monkeypatch):
-        monkeypatch.setattr(
-            "aws_cost_optimizer.analyzers.cost_trends.date",
-            type("FakeDate", (), {
-                "today": staticmethod(lambda: date(2026, 2, 10)),
-                "fromisoformat": staticmethod(date.fromisoformat),
-            }),
-        )
+    def test_all_prior_month_returns_zero(self, freeze_date):
+        freeze_date(date(2026, 2, 10))
         costs = [make_daily("2026-01-15", 500.0), make_daily("2026-01-31", 200.0)]
         assert compute_mtd(costs) == pytest.approx(0.0)
 
@@ -148,6 +147,14 @@ class TestComputePeriodDelta:
         trends = compute_period_delta(current, prior, anomaly_threshold_pct=20.0)
         assert trends[0].is_spike is False
 
+    def test_negligible_prior_cost_treated_as_new_service(self):
+        # prior_cost is effectively zero — should not produce absurd delta_pct
+        current = [make_service("EC2", 100.0)]
+        prior = [make_service("EC2", 0.0)]
+        trends = compute_period_delta(current, prior, anomaly_threshold_pct=20.0)
+        assert trends[0].delta_pct == pytest.approx(100.0)
+        assert trends[0].is_spike is True
+
 
 # ---------------------------------------------------------------------------
 # top_movers
@@ -200,39 +207,25 @@ class TestTopMovers:
 # ---------------------------------------------------------------------------
 
 class TestForecastMonthEnd:
-    def test_linear_extrapolation(self, monkeypatch):
-        # Simulate: 10 days into a 28-day month, $100/day avg → forecast $2800
-        monkeypatch.setattr(
-            "aws_cost_optimizer.analyzers.cost_trends.date",
-            type("FakeDate", (), {
-                "today": staticmethod(lambda: date(2026, 2, 10)),
-                "fromisoformat": staticmethod(date.fromisoformat),
-            }),
-        )
+    def test_linear_extrapolation(self, freeze_date):
+        # 10 days into a 28-day month, $100/day avg → forecast $2800
+        freeze_date(date(2026, 2, 10))
         costs = [make_daily(f"2026-02-{d:02d}", 100.0) for d in range(1, 11)]
         result = forecast_month_end(costs)
         # 10 days elapsed, $1000 total → avg $100/day × 28 days = $2800
         assert result == pytest.approx(2800.0)
 
-    def test_returns_none_with_fewer_than_2_points(self, monkeypatch):
-        monkeypatch.setattr(
-            "aws_cost_optimizer.analyzers.cost_trends.date",
-            type("FakeDate", (), {
-                "today": staticmethod(lambda: date(2026, 2, 5)),
-                "fromisoformat": staticmethod(date.fromisoformat),
-            }),
-        )
+    def test_returns_none_with_fewer_than_2_points(self, freeze_date):
+        freeze_date(date(2026, 2, 5))
         costs = [make_daily("2026-02-05", 100.0)]
         assert forecast_month_end(costs) is None
 
-    def test_ignores_prior_month_data(self, monkeypatch):
-        monkeypatch.setattr(
-            "aws_cost_optimizer.analyzers.cost_trends.date",
-            type("FakeDate", (), {
-                "today": staticmethod(lambda: date(2026, 2, 5)),
-                "fromisoformat": staticmethod(date.fromisoformat),
-            }),
-        )
+    def test_returns_none_with_empty_list(self, freeze_date):
+        freeze_date(date(2026, 2, 5))
+        assert forecast_month_end([]) is None
+
+    def test_ignores_prior_month_data(self, freeze_date):
+        freeze_date(date(2026, 2, 5))
         costs = [
             make_daily("2026-01-31", 9999.0),  # should be excluded
             make_daily("2026-02-01", 50.0),
@@ -244,3 +237,10 @@ class TestForecastMonthEnd:
         result = forecast_month_end(costs)
         # 5 days elapsed, $250 total → avg $50/day × 28 = $1400
         assert result == pytest.approx(1400.0)
+
+    def test_exactly_two_points_does_not_return_none(self, freeze_date):
+        freeze_date(date(2026, 2, 2))
+        costs = [make_daily("2026-02-01", 100.0), make_daily("2026-02-02", 100.0)]
+        result = forecast_month_end(costs)
+        assert result is not None
+        assert result == pytest.approx(100.0 * 28)

@@ -13,6 +13,18 @@ from aws_cost_optimizer.config import load_config
 from aws_cost_optimizer.reporters.terminal import render_report
 
 
+def _date_range(today: date, lookback: int) -> tuple[date, date, date]:
+    """Return (current_start, end, prior_start) for the given lookback window.
+
+    Both the current and prior windows are exactly `lookback` days long.
+    `end` is exclusive, as required by the Cost Explorer API.
+    """
+    end = today + timedelta(days=1)
+    current_start = today - timedelta(days=lookback - 1)
+    prior_start = current_start - timedelta(days=lookback)
+    return current_start, end, prior_start
+
+
 @click.group()
 def main() -> None:
     """AWS Cost Optimizer — detect cost anomalies and surface recommendations."""
@@ -33,11 +45,7 @@ def report(days: int | None, config_path: str | None, output: str) -> None:
     cfg = load_config(config_path)
     lookback = days if days is not None else cfg.lookback_days
 
-    today = date.today()
-    # end is exclusive in Cost Explorer
-    end = today + timedelta(days=1)
-    current_start = today - timedelta(days=lookback)
-    prior_start = current_start - timedelta(days=lookback)
+    current_start, end, prior_start = _date_range(date.today(), lookback)
 
     collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
 
