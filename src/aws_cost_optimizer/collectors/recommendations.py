@@ -3,12 +3,31 @@
 Fetches data not covered by existing collectors:
   - Unattached EBS volumes (EC2 describe_volumes, state=available)
   - EC2 rightsizing recommendations (Cost Explorer Rightsizing API)
+  - Reserved Instance utilization and purchase recommendations
+  - Savings Plans utilization and purchase recommendations
 """
 from __future__ import annotations
 
 import boto3
 from botocore.exceptions import ClientError
 from tenacity import retry, stop_after_attempt, wait_exponential
+
+# Services supported by GetReservationPurchaseRecommendation.
+_RI_SERVICES = [
+    "Amazon EC2",
+    "Amazon RDS",
+    "Amazon Redshift",
+    "Amazon ElastiCache",
+    "Amazon OpenSearch Service",
+    "Amazon DynamoDB",
+    "Amazon MemoryDB for Redis",
+]
+
+# Savings Plans types supported by GetSavingsPlansPurchaseRecommendation.
+_SP_TYPES = ["COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP"]
+
+# CE error codes that mean "feature unavailable" — degrade gracefully.
+_DEGRADED_CODES = {"AccessDeniedException", "OptInRequired", "ResourceNotFoundException"}
 
 _RETRY = dict(
     stop=stop_after_attempt(3),
@@ -43,7 +62,6 @@ class RecommendationsCollector:
         """
         results: list[dict] = []
         next_token: str | None = None
-        _DEGRADED_CODES = {"AccessDeniedException", "OptInRequired", "ResourceNotFoundException"}
         try:
             while True:
                 kwargs: dict = {
@@ -64,4 +82,144 @@ class RecommendationsCollector:
             if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
                 return results
             raise
+        return results
+
+    def get_ri_utilization(self, start: str, end: str) -> list[dict]:
+        """Return RI utilization per service for the given date range (YYYY-MM-DD).
+
+        Each dict has: service, utilization_pct, unrealized_savings, purchased_hours.
+        Returns an empty list when no RIs exist or access is denied.
+        """
+        try:
+            resp = self._ce.get_reservation_utilization(
+                TimePeriod={"Start": start, "End": end},
+                GroupBy=[{"Type": "DIMENSION", "Key": "SERVICE"}],
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
+                return []
+            raise
+
+        results: list[dict] = []
+        for period in resp.get("UtilizationsByTime", []):
+            for group in period.get("Groups", []):
+                util = group.get("Utilization", {})
+                service = group.get("Attributes", {}).get("SERVICE", "")
+                try:
+                    utilization_pct = float(util.get("UtilizationPercentage") or 0)
+                    unrealized_savings = float(util.get("UnrealizedSavings") or 0)
+                    purchased_hours = float(util.get("PurchasedHours") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if purchased_hours > 0:
+                    results.append({
+                        "service": service,
+                        "utilization_pct": utilization_pct,
+                        "unrealized_savings": unrealized_savings,
+                        "purchased_hours": purchased_hours,
+                    })
+        return results
+
+    def get_sp_utilization(self, start: str, end: str) -> list[dict]:
+        """Return account-level Savings Plans utilization for the given date range.
+
+        Returns a list with one dict (total commitment/utilization), or empty list
+        if no Savings Plans exist or access is denied.
+        """
+        try:
+            resp = self._ce.get_savings_plans_utilization(
+                TimePeriod={"Start": start, "End": end},
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
+                return []
+            raise
+
+        total = resp.get("Total", {})
+        util = total.get("Utilization", {})
+        try:
+            utilization_pct = float(util.get("UtilizationPercentage") or 0)
+            unused_commitment = float(util.get("UnusedCommitment") or 0)
+            total_commitment = float(util.get("TotalCommitment") or 0)
+        except (TypeError, ValueError):
+            return []
+
+        if total_commitment == 0:
+            return []
+        return [{
+            "utilization_pct": utilization_pct,
+            "unused_commitment": unused_commitment,
+            "total_commitment": total_commitment,
+        }]
+
+    def get_ri_purchase_recommendations(self) -> list[dict]:
+        """Return CE RI purchase recommendations for all supported services.
+
+        Each dict has: service, estimated_monthly_savings, recommendation_count.
+        Services with no recommendation or zero savings are omitted.
+        Returns an empty list on access errors.
+        """
+        results: list[dict] = []
+        for service in _RI_SERVICES:
+            try:
+                resp = self._ce.get_reservation_purchase_recommendation(
+                    Service=service,
+                    LookbackPeriodInDays="THIRTY_DAYS",
+                    TermInYears="ONE_YEAR",
+                    PaymentOption="NO_UPFRONT",
+                )
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
+                    continue
+                raise
+
+            for rec in resp.get("Recommendations", []):
+                summary = rec.get("RecommendationSummary", {})
+                try:
+                    savings = float(summary.get("TotalEstimatedMonthlySavingsAmount") or 0)
+                    count = int(float(summary.get("NumberOfRecommendations") or 0))
+                except (TypeError, ValueError):
+                    continue
+                if savings > 0:
+                    results.append({
+                        "service": service,
+                        "estimated_monthly_savings": savings,
+                        "recommendation_count": count,
+                    })
+        return results
+
+    def get_sp_purchase_recommendations(self) -> list[dict]:
+        """Return CE Savings Plans purchase recommendations for all SP types.
+
+        Each dict has: sp_type, estimated_monthly_savings, hourly_commitment.
+        SP types with no recommendation or zero savings are omitted.
+        Returns an empty list on access errors.
+        """
+        results: list[dict] = []
+        for sp_type in _SP_TYPES:
+            try:
+                resp = self._ce.get_savings_plans_purchase_recommendation(
+                    SavingsPlansType=sp_type,
+                    TermInYears="ONE_YEAR",
+                    PaymentOption="NO_UPFRONT",
+                    LookbackPeriodInDays="THIRTY_DAYS",
+                )
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
+                    continue
+                raise
+
+            rec = resp.get("SavingsPlansPurchaseRecommendation", {})
+            summary = rec.get("SavingsPlansPurchaseRecommendationSummary", {})
+            try:
+                savings = float(summary.get("EstimatedMonthlySavingsAmount") or 0)
+                hourly = float(summary.get("HourlyCommitmentToPurchase") or 0)
+            except (TypeError, ValueError):
+                continue
+            if savings > 0:
+                results.append({
+                    "sp_type": sp_type,
+                    "estimated_monthly_savings": savings,
+                    "hourly_commitment": hourly,
+                })
         return results

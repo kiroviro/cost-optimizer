@@ -124,6 +124,9 @@ class RecommendationThresholds:
     large_bucket_gb: float = 1000.0      # S3 bucket size above this (GiB) → flagged
     high_nat_bytes_gb: float = 100.0     # NAT Gateway avg bytes/period above this (GiB) → flagged
     idle_alb_requests: float = 1.0       # ALB avg requests/period below this → idle
+    # Commitment (RI / Savings Plans) thresholds
+    ri_utilization_threshold_pct: float = 80.0   # RI utilization below this → underutilized
+    sp_utilization_threshold_pct: float = 80.0   # SP utilization below this → underutilized
     # Severity thresholds (by estimated monthly savings)
     medium_savings: float = 100.0        # $100+/month → MEDIUM
     high_savings: float = 500.0          # $500+/month → HIGH

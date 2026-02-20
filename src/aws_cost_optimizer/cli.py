@@ -333,6 +333,10 @@ def recommendations(
     rec_collector = RecommendationsCollector()
     unattached_volumes = rec_collector.get_unattached_volumes()
     rightsizing = rec_collector.get_rightsizing_recommendations()
+    ri_utilization = rec_collector.get_ri_utilization(cost_start.isoformat(), cost_end.isoformat())
+    sp_utilization = rec_collector.get_sp_utilization(cost_start.isoformat(), cost_end.isoformat())
+    ri_purchase_recs = rec_collector.get_ri_purchase_recommendations()
+    sp_purchase_recs = rec_collector.get_sp_purchase_recommendations()
 
     recs = analyze_recommendations(
         metrics=metrics,
@@ -340,6 +344,10 @@ def recommendations(
         unattached_volumes=unattached_volumes,
         rightsizing=rightsizing,
         thresholds=cfg.recommendation_thresholds,
+        ri_utilization=ri_utilization,
+        sp_utilization=sp_utilization,
+        ri_purchase_recs=ri_purchase_recs,
+        sp_purchase_recs=sp_purchase_recs,
     )
 
     min_sev = Severity(min_severity)
@@ -443,12 +451,24 @@ def analyze(
         rec_collector = RecommendationsCollector()
         unattached = rec_collector.get_unattached_volumes()
         rightsizing = rec_collector.get_rightsizing_recommendations()
+        ri_utilization = rec_collector.get_ri_utilization(
+            current_start.isoformat(), end.isoformat()
+        )
+        sp_utilization = rec_collector.get_sp_utilization(
+            current_start.isoformat(), end.isoformat()
+        )
+        ri_purchase_recs = rec_collector.get_ri_purchase_recommendations()
+        sp_purchase_recs = rec_collector.get_sp_purchase_recommendations()
         recs = analyze_recommendations(
             metrics=summaries,
             service_costs=service_costs,
             unattached_volumes=unattached,
             rightsizing=rightsizing,
             thresholds=cfg.recommendation_thresholds,
+            ri_utilization=ri_utilization,
+            sp_utilization=sp_utilization,
+            ri_purchase_recs=ri_purchase_recs,
+            sp_purchase_recs=sp_purchase_recs,
         )
     except Exception:
         pass

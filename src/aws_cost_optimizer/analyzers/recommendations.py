@@ -31,6 +31,23 @@ _EBS_COST_PER_GIB: dict[str, float] = {
 
 _BYTES_PER_GIB = 1024 ** 3
 
+# CE service name → display name (used by RI/SP check functions).
+_RI_SERVICE_DISPLAY: dict[str, str] = {
+    "Amazon EC2": "EC2",
+    "Amazon RDS": "RDS",
+    "Amazon Redshift": "Redshift",
+    "Amazon ElastiCache": "ElastiCache",
+    "Amazon OpenSearch Service": "OpenSearch",
+    "Amazon DynamoDB": "DynamoDB",
+    "Amazon MemoryDB for Redis": "MemoryDB",
+}
+
+_SP_TYPE_DISPLAY: dict[str, str] = {
+    "COMPUTE_SP": "Compute Savings Plan",
+    "EC2_INSTANCE_SP": "EC2 Instance Savings Plan",
+    "SAGEMAKER_SP": "SageMaker Savings Plan",
+}
+
 
 def analyze_recommendations(
     metrics: list[MetricSummary],
@@ -38,6 +55,10 @@ def analyze_recommendations(
     unattached_volumes: list[dict],
     rightsizing: list[dict],
     thresholds: RecommendationThresholds | None = None,
+    ri_utilization: list[dict] | None = None,
+    sp_utilization: list[dict] | None = None,
+    ri_purchase_recs: list[dict] | None = None,
+    sp_purchase_recs: list[dict] | None = None,
 ) -> list[Recommendation]:
     """Run all heuristics and return recommendations sorted by estimated savings (descending).
 
@@ -49,6 +70,10 @@ def analyze_recommendations(
         unattached_volumes: Raw EC2 describe_volumes responses (state=available).
         rightsizing: Raw CE Rightsizing API responses for EC2.
         thresholds: Classification thresholds; uses defaults if None.
+        ri_utilization: Per-service RI utilization dicts from get_ri_utilization().
+        sp_utilization: Account-level SP utilization dicts from get_sp_utilization().
+        ri_purchase_recs: RI purchase recommendation dicts from get_ri_purchase_recommendations().
+        sp_purchase_recs: SP purchase recommendation dicts from get_sp_purchase_recommendations().
     """
     thresholds = thresholds or RecommendationThresholds()
     index = _build_index(metrics)
@@ -67,6 +92,10 @@ def analyze_recommendations(
     recs.extend(_check_idle_alb(index, by_service, service_costs, thresholds))
     recs.extend(_check_high_nat_transfer(index, by_service, service_costs, thresholds))
     recs.extend(_check_high_cloudfront_errors(index, by_service, service_costs, thresholds))
+    recs.extend(_check_underutilized_ris(ri_utilization or [], thresholds))
+    recs.extend(_check_underutilized_sps(sp_utilization or [], thresholds))
+    recs.extend(_check_ri_purchase_opportunity(ri_purchase_recs or [], thresholds))
+    recs.extend(_check_sp_purchase_opportunity(sp_purchase_recs or [], thresholds))
 
     return sorted(recs, key=lambda r: -r.estimated_savings)
 
@@ -486,4 +515,122 @@ def _check_high_cloudfront_errors(
                 estimated_savings=savings,
                 severity=classify_recommendation_severity(savings, thresholds),
             ))
+    return recs
+
+
+# ── Commitment checks (RI / Savings Plans) ────────────────────────────────────
+
+def _check_underutilized_ris(
+    ri_utilization: list[dict],
+    thresholds: RecommendationThresholds,
+) -> list[Recommendation]:
+    """Flag Reserved Instance pools whose utilization falls below the threshold."""
+    recs = []
+    for ri in ri_utilization:
+        util_pct = ri.get("utilization_pct", 0.0)
+        if util_pct >= thresholds.ri_utilization_threshold_pct:
+            continue
+        service = ri.get("service", "")
+        display = _RI_SERVICE_DISPLAY.get(service, service)
+        unrealized = ri.get("unrealized_savings", 0.0)
+        recs.append(Recommendation(
+            resource_id=f"ri:{service}",
+            resource_name=f"{display} Reserved Instances",
+            service=display,
+            heuristic="underutilized_ri",
+            title=f"Underutilized {display} Reserved Instances",
+            detail=(
+                f"{util_pct:.1f}% utilized — "
+                f"${unrealized:,.2f}/mo unrealized savings; "
+                "consider selling unused capacity on the RI Marketplace or not renewing"
+            ),
+            estimated_savings=unrealized,
+            severity=classify_recommendation_severity(unrealized, thresholds),
+        ))
+    return recs
+
+
+def _check_underutilized_sps(
+    sp_utilization: list[dict],
+    thresholds: RecommendationThresholds,
+) -> list[Recommendation]:
+    """Flag account-level Savings Plans utilization below the threshold."""
+    recs = []
+    for sp in sp_utilization:
+        util_pct = sp.get("utilization_pct", 0.0)
+        if util_pct >= thresholds.sp_utilization_threshold_pct:
+            continue
+        unused = sp.get("unused_commitment", 0.0)
+        total = sp.get("total_commitment", 0.0)
+        recs.append(Recommendation(
+            resource_id="savings-plans",
+            resource_name="Savings Plans (account)",
+            service="Savings Plans",
+            heuristic="underutilized_sp",
+            title="Underutilized Savings Plans",
+            detail=(
+                f"{util_pct:.1f}% utilized (${unused:,.2f} unused of ${total:,.2f} committed) — "
+                "consider reducing commitments at renewal or migrating workloads to cover more spend"
+            ),
+            estimated_savings=unused,
+            severity=classify_recommendation_severity(unused, thresholds),
+        ))
+    return recs
+
+
+def _check_ri_purchase_opportunity(
+    ri_purchase_recs: list[dict],
+    thresholds: RecommendationThresholds,
+) -> list[Recommendation]:
+    """Surface CE RI purchase recommendations as actionable opportunities."""
+    recs = []
+    for rec in ri_purchase_recs:
+        savings = rec.get("estimated_monthly_savings", 0.0)
+        if savings <= 0:
+            continue
+        service = rec.get("service", "")
+        display = _RI_SERVICE_DISPLAY.get(service, service)
+        count = rec.get("recommendation_count", 0)
+        recs.append(Recommendation(
+            resource_id=f"ri-opportunity:{service}",
+            resource_name=f"{display} RI Purchase Opportunity",
+            service=display,
+            heuristic="ri_purchase_opportunity",
+            title=f"Reserved Instance purchase opportunity ({display})",
+            detail=(
+                f"CE recommends {count} RI purchase(s) — "
+                f"estimated savings ~${savings:,.2f}/mo; 1-year no-upfront term"
+            ),
+            estimated_savings=savings,
+            severity=classify_recommendation_severity(savings, thresholds),
+        ))
+    return recs
+
+
+def _check_sp_purchase_opportunity(
+    sp_purchase_recs: list[dict],
+    thresholds: RecommendationThresholds,
+) -> list[Recommendation]:
+    """Surface CE Savings Plans purchase recommendations as actionable opportunities."""
+    recs = []
+    for rec in sp_purchase_recs:
+        savings = rec.get("estimated_monthly_savings", 0.0)
+        if savings <= 0:
+            continue
+        sp_type = rec.get("sp_type", "")
+        display = _SP_TYPE_DISPLAY.get(sp_type, sp_type)
+        hourly = rec.get("hourly_commitment", 0.0)
+        recs.append(Recommendation(
+            resource_id=f"sp-opportunity:{sp_type}",
+            resource_name=f"{display} Purchase Opportunity",
+            service="Savings Plans",
+            heuristic="sp_purchase_opportunity",
+            title=f"Savings Plan purchase opportunity ({display})",
+            detail=(
+                f"CE recommends ${hourly:.2f}/hr commitment — "
+                f"estimated savings ~${savings:,.2f}/mo; 1-year no-upfront term"
+            ),
+            estimated_savings=savings,
+            severity=classify_recommendation_severity(savings, thresholds),
+        ))
     return recs

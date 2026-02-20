@@ -49,6 +49,10 @@ def _run(
     volumes: list[dict] | None = None,
     rightsizing: list[dict] | None = None,
     thresholds: RecommendationThresholds = DEFAULT,
+    ri_utilization: list[dict] | None = None,
+    sp_utilization: list[dict] | None = None,
+    ri_purchase_recs: list[dict] | None = None,
+    sp_purchase_recs: list[dict] | None = None,
 ) -> list[Recommendation]:
     return analyze_recommendations(
         metrics=metrics or [],
@@ -56,6 +60,10 @@ def _run(
         unattached_volumes=volumes or [],
         rightsizing=rightsizing or [],
         thresholds=thresholds,
+        ri_utilization=ri_utilization,
+        sp_utilization=sp_utilization,
+        ri_purchase_recs=ri_purchase_recs,
+        sp_purchase_recs=sp_purchase_recs,
     )
 
 
@@ -532,3 +540,217 @@ class TestClassifyRecommendationSeverity:
         volumes = [{"VolumeId": "vol-001", "VolumeType": "gp2", "Size": 5000, "Tags": []}]
         recs = _run(volumes=volumes)
         assert recs[0].severity == Severity.HIGH
+
+
+# ---------------------------------------------------------------------------
+# _check_underutilized_ris
+# ---------------------------------------------------------------------------
+
+class TestCheckUnderutilizedRIs:
+    def _ri(self, service: str = "Amazon EC2", util_pct: float = 70.0,
+            unrealized: float = 200.0, purchased_hours: float = 1000.0) -> dict:
+        return {
+            "service": service,
+            "utilization_pct": util_pct,
+            "unrealized_savings": unrealized,
+            "purchased_hours": purchased_hours,
+        }
+
+    def test_flags_underutilized_ri(self) -> None:
+        recs = _run(ri_utilization=[self._ri(util_pct=70.0)])
+        assert any(r.heuristic == "underutilized_ri" for r in recs)
+
+    def test_at_threshold_not_flagged(self) -> None:
+        # 80.0 == threshold → not flagged (strictly less-than)
+        recs = _run(ri_utilization=[self._ri(util_pct=80.0)])
+        assert not any(r.heuristic == "underutilized_ri" for r in recs)
+
+    def test_above_threshold_not_flagged(self) -> None:
+        recs = _run(ri_utilization=[self._ri(util_pct=95.0)])
+        assert not any(r.heuristic == "underutilized_ri" for r in recs)
+
+    def test_savings_from_unrealized_field(self) -> None:
+        recs = _run(ri_utilization=[self._ri(util_pct=50.0, unrealized=300.0)])
+        found = [r for r in recs if r.heuristic == "underutilized_ri"]
+        assert found[0].estimated_savings == pytest.approx(300.0)
+
+    def test_display_name_mapped(self) -> None:
+        recs = _run(ri_utilization=[self._ri(service="Amazon RDS", util_pct=60.0)])
+        found = [r for r in recs if r.heuristic == "underutilized_ri"]
+        assert found[0].service == "RDS"
+        assert "RDS" in found[0].title
+
+    def test_unknown_service_uses_raw_name(self) -> None:
+        recs = _run(ri_utilization=[self._ri(service="Amazon Foo", util_pct=60.0)])
+        found = [r for r in recs if r.heuristic == "underutilized_ri"]
+        assert found[0].service == "Amazon Foo"
+
+    def test_multiple_services_flagged_independently(self) -> None:
+        ris = [
+            self._ri(service="Amazon EC2", util_pct=70.0),
+            self._ri(service="Amazon RDS", util_pct=75.0),
+        ]
+        recs = _run(ri_utilization=ris)
+        found = [r for r in recs if r.heuristic == "underutilized_ri"]
+        assert len(found) == 2
+
+    def test_empty_input_returns_no_recs(self) -> None:
+        assert _run(ri_utilization=[]) == []
+
+    def test_custom_threshold_respected(self) -> None:
+        thresholds = RecommendationThresholds(**{**DEFAULT.__dict__, "ri_utilization_threshold_pct": 90.0})
+        # 85% < 90% → flagged
+        recs = _run(ri_utilization=[self._ri(util_pct=85.0)], thresholds=thresholds)
+        assert any(r.heuristic == "underutilized_ri" for r in recs)
+
+
+# ---------------------------------------------------------------------------
+# _check_underutilized_sps
+# ---------------------------------------------------------------------------
+
+class TestCheckUnderutilizedSPs:
+    def _sp(self, util_pct: float = 65.0, unused: float = 350.0,
+            total: float = 1000.0) -> dict:
+        return {
+            "utilization_pct": util_pct,
+            "unused_commitment": unused,
+            "total_commitment": total,
+        }
+
+    def test_flags_underutilized_sp(self) -> None:
+        recs = _run(sp_utilization=[self._sp(util_pct=65.0)])
+        assert any(r.heuristic == "underutilized_sp" for r in recs)
+
+    def test_at_threshold_not_flagged(self) -> None:
+        recs = _run(sp_utilization=[self._sp(util_pct=80.0)])
+        assert not any(r.heuristic == "underutilized_sp" for r in recs)
+
+    def test_savings_from_unused_commitment(self) -> None:
+        recs = _run(sp_utilization=[self._sp(util_pct=50.0, unused=400.0)])
+        found = [r for r in recs if r.heuristic == "underutilized_sp"]
+        assert found[0].estimated_savings == pytest.approx(400.0)
+
+    def test_resource_id_is_savings_plans(self) -> None:
+        recs = _run(sp_utilization=[self._sp()])
+        found = [r for r in recs if r.heuristic == "underutilized_sp"]
+        assert found[0].resource_id == "savings-plans"
+
+    def test_empty_input_returns_no_recs(self) -> None:
+        assert _run(sp_utilization=[]) == []
+
+
+# ---------------------------------------------------------------------------
+# _check_ri_purchase_opportunity
+# ---------------------------------------------------------------------------
+
+class TestCheckRIPurchaseOpportunity:
+    def _ri_rec(self, service: str = "Amazon EC2", savings: float = 500.0,
+                count: int = 3) -> dict:
+        return {
+            "service": service,
+            "estimated_monthly_savings": savings,
+            "recommendation_count": count,
+        }
+
+    def test_flags_purchase_opportunity(self) -> None:
+        recs = _run(ri_purchase_recs=[self._ri_rec(savings=500.0)])
+        assert any(r.heuristic == "ri_purchase_opportunity" for r in recs)
+
+    def test_zero_savings_skipped(self) -> None:
+        recs = _run(ri_purchase_recs=[self._ri_rec(savings=0.0)])
+        assert not any(r.heuristic == "ri_purchase_opportunity" for r in recs)
+
+    def test_savings_passed_through(self) -> None:
+        recs = _run(ri_purchase_recs=[self._ri_rec(savings=750.0)])
+        found = [r for r in recs if r.heuristic == "ri_purchase_opportunity"]
+        assert found[0].estimated_savings == pytest.approx(750.0)
+
+    def test_display_name_in_title(self) -> None:
+        recs = _run(ri_purchase_recs=[self._ri_rec(service="Amazon RDS", savings=300.0)])
+        found = [r for r in recs if r.heuristic == "ri_purchase_opportunity"]
+        assert "RDS" in found[0].title
+
+    def test_recommendation_count_in_detail(self) -> None:
+        recs = _run(ri_purchase_recs=[self._ri_rec(savings=200.0, count=5)])
+        found = [r for r in recs if r.heuristic == "ri_purchase_opportunity"]
+        assert "5" in found[0].detail
+
+    def test_multiple_services(self) -> None:
+        recs = _run(ri_purchase_recs=[
+            self._ri_rec(service="Amazon EC2", savings=600.0),
+            self._ri_rec(service="Amazon RDS", savings=200.0),
+        ])
+        found = [r for r in recs if r.heuristic == "ri_purchase_opportunity"]
+        assert len(found) == 2
+
+    def test_empty_input_returns_no_recs(self) -> None:
+        assert _run(ri_purchase_recs=[]) == []
+
+
+# ---------------------------------------------------------------------------
+# _check_sp_purchase_opportunity
+# ---------------------------------------------------------------------------
+
+class TestCheckSPPurchaseOpportunity:
+    def _sp_rec(self, sp_type: str = "COMPUTE_SP", savings: float = 400.0,
+                hourly: float = 1.5) -> dict:
+        return {
+            "sp_type": sp_type,
+            "estimated_monthly_savings": savings,
+            "hourly_commitment": hourly,
+        }
+
+    def test_flags_purchase_opportunity(self) -> None:
+        recs = _run(sp_purchase_recs=[self._sp_rec(savings=400.0)])
+        assert any(r.heuristic == "sp_purchase_opportunity" for r in recs)
+
+    def test_zero_savings_skipped(self) -> None:
+        recs = _run(sp_purchase_recs=[self._sp_rec(savings=0.0)])
+        assert not any(r.heuristic == "sp_purchase_opportunity" for r in recs)
+
+    def test_savings_passed_through(self) -> None:
+        recs = _run(sp_purchase_recs=[self._sp_rec(savings=600.0)])
+        found = [r for r in recs if r.heuristic == "sp_purchase_opportunity"]
+        assert found[0].estimated_savings == pytest.approx(600.0)
+
+    def test_display_name_in_title(self) -> None:
+        recs = _run(sp_purchase_recs=[self._sp_rec(sp_type="EC2_INSTANCE_SP", savings=300.0)])
+        found = [r for r in recs if r.heuristic == "sp_purchase_opportunity"]
+        assert "EC2 Instance Savings Plan" in found[0].title
+
+    def test_hourly_commitment_in_detail(self) -> None:
+        recs = _run(sp_purchase_recs=[self._sp_rec(savings=300.0, hourly=2.0)])
+        found = [r for r in recs if r.heuristic == "sp_purchase_opportunity"]
+        assert "2.00" in found[0].detail
+
+    def test_unknown_sp_type_uses_raw(self) -> None:
+        recs = _run(sp_purchase_recs=[self._sp_rec(sp_type="UNKNOWN_SP", savings=200.0)])
+        found = [r for r in recs if r.heuristic == "sp_purchase_opportunity"]
+        assert "UNKNOWN_SP" in found[0].title
+
+    def test_empty_input_returns_no_recs(self) -> None:
+        assert _run(sp_purchase_recs=[]) == []
+
+
+# ---------------------------------------------------------------------------
+# All commitment checks together — sorting and integration
+# ---------------------------------------------------------------------------
+
+class TestCommitmentChecksIntegration:
+    def test_commitment_recs_sorted_with_others(self) -> None:
+        # SP purchase opportunity with high savings should sort above low-savings EC2 check
+        metrics = [_metric("EC2", "i-001", "CPUUtilization", avg=2.0)]
+        sp_recs = [{"sp_type": "COMPUTE_SP", "estimated_monthly_savings": 2000.0, "hourly_commitment": 5.0}]
+        recs = _run(metrics=metrics, service_costs={"EC2": 100.0}, sp_purchase_recs=sp_recs)
+        assert recs[0].heuristic == "sp_purchase_opportunity"
+        assert recs[0].estimated_savings == pytest.approx(2000.0)
+
+    def test_no_commitment_data_still_runs_other_checks(self) -> None:
+        # Passing no commitment data should not break other checks
+        metrics = [_metric("EC2", "i-001", "CPUUtilization", avg=2.0)]
+        recs = _run(metrics=metrics, service_costs={"EC2": 100.0})
+        assert any(r.heuristic == "idle_ec2" for r in recs)
+        assert not any(r.heuristic in (
+            "underutilized_ri", "underutilized_sp",
+            "ri_purchase_opportunity", "sp_purchase_opportunity",
+        ) for r in recs)

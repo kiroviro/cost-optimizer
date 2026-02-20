@@ -46,6 +46,18 @@ metric_thresholds:
   warning_error_rate: 1.0    # TotalErrorRate % → WARNING
   critical_error_rate: 5.0   # TotalErrorRate % → CRITICAL
 
+# ── analyze command (LLM integration) ────────────────────────────────────────
+
+# LLM configuration for the `analyze` command.
+# Requires ANTHROPIC_API_KEY environment variable.
+llm:
+  # Model to use. Required — the CLI refuses to run without one.
+  # Options: claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5-20251001
+  model: claude-sonnet-4-6
+
+  # Maximum tokens for the response. Increase for very large accounts.
+  max_tokens: 2048
+
 # ── recommendations command ───────────────────────────────────────────────────
 
 # Thresholds for heuristic recommendation checks.
@@ -61,6 +73,9 @@ recommendation_thresholds:
   large_bucket_gb: 1000.0         # S3 bucket size above this (GiB) → review lifecycle policies
   high_nat_bytes_gb: 100.0        # NAT Gateway avg bytes/period above this (GiB) → review endpoints
   idle_alb_requests: 1.0          # ALB avg requests/period below this → idle
+  # Reserved Instance / Savings Plans thresholds
+  ri_utilization_threshold_pct: 80.0  # RI utilization below this → underutilized
+  sp_utilization_threshold_pct: 80.0  # SP utilization below this → underutilized
   # Severity classification by estimated monthly savings
   medium_savings: 100.0           # $100+/month → MEDIUM severity
   high_savings: 500.0             # $500+/month → HIGH severity
