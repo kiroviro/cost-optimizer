@@ -14,7 +14,9 @@ from aws_cost_optimizer.models import (
     MetricStatus,
     MetricSummary,
     Recommendation,
+    ServiceTagGap,
     Severity,
+    TagCoverage,
 )
 
 console = Console()
@@ -538,4 +540,91 @@ def _render_metrics_json(
         "services": services,
         "fleet": [_to_dict(s) for s in summaries if s.resource_id is None],
         "resources": [_to_dict(s) for s in summaries if s.resource_id is not None],
+    }, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Tag coverage
+# ---------------------------------------------------------------------------
+
+def render_tags(coverages: list[TagCoverage], output_format: str = "terminal") -> None:
+    if output_format == "json":
+        _render_tags_json(coverages)
+        return
+    _render_tags_terminal(coverages)
+
+
+def _fmt_untagged_pct(pct: float) -> Text:
+    label = f"{pct:.1f}%"
+    if pct >= 50:
+        return Text(label, style="bold red")
+    if pct >= 20:
+        return Text(label, style="yellow")
+    if pct > 0:
+        return Text(label, style="dim yellow")
+    return Text(label, style="green")
+
+
+def _render_tags_terminal(coverages: list[TagCoverage]) -> None:
+    if not coverages:
+        console.print(Panel(
+            "[dim]No tag coverage data. Check that required_tags is set in config.yaml "
+            "and that the tags are activated as cost allocation tags in the AWS Billing console.[/dim]",
+            title="[bold cyan]Tag Coverage Audit[/bold cyan]",
+            expand=False,
+        ))
+        return
+
+    for cov in coverages:
+        summary = (
+            f"[bold]{cov.untagged_pct:.1f}% untagged[/bold] "
+            f"({_fmt_cost(cov.untagged_cost)} / {_fmt_cost(cov.total_cost)} total spend)"
+        )
+
+        table = Table(show_header=True, header_style="bold magenta", box=None, padding=(0, 1))
+        table.add_column("Service", style="cyan", no_wrap=True)
+        table.add_column("Total Spend", justify="right")
+        table.add_column("Untagged", justify="right")
+        table.add_column("Untagged %", justify="right")
+
+        for gap in cov.by_service:
+            table.add_row(
+                gap.service,
+                _fmt_cost(gap.total_cost),
+                _fmt_cost(gap.untagged_cost),
+                _fmt_untagged_pct(gap.untagged_pct),
+            )
+
+        from rich.console import Group as RichGroup
+        from rich.text import Text as RichText
+        content = RichGroup(RichText(summary), RichText(""), table)
+
+        console.print(Panel(
+            content,
+            title=f"[bold cyan]Tag Coverage: {cov.tag_key}[/bold cyan]",
+            expand=False,
+        ))
+
+
+def _render_tags_json(coverages: list[TagCoverage]) -> None:
+    def _gap_to_dict(g: ServiceTagGap) -> dict:
+        return {
+            "service": g.service,
+            "total_cost": g.total_cost,
+            "untagged_cost": g.untagged_cost,
+            "untagged_pct": g.untagged_pct,
+        }
+
+    print(json.dumps({
+        "schema_version": 1,
+        "tag_coverage": [
+            {
+                "tag_key": c.tag_key,
+                "total_cost": c.total_cost,
+                "untagged_cost": c.untagged_cost,
+                "untagged_pct": c.untagged_pct,
+                "by_service": [_gap_to_dict(g) for g in c.by_service],
+            }
+            for c in coverages
+        ],
     }, indent=2))

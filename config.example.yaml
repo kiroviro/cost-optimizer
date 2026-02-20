@@ -58,6 +58,17 @@ llm:
   # Maximum tokens for the response. Increase for very large accounts.
   max_tokens: 2048
 
+# ── tags command ─────────────────────────────────────────────────────────────
+
+# Tag keys that every resource should have. The `tags` command reports what
+# percentage of spend per service is missing each of these tags.
+# Tags must be activated as cost allocation tags in the AWS Billing console.
+# Uncomment and set for your account:
+# required_tags:
+#   - Environment
+#   - Team
+#   - CostCenter
+
 # ── recommendations command ───────────────────────────────────────────────────
 
 # Thresholds for heuristic recommendation checks.

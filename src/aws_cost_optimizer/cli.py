@@ -14,9 +14,11 @@ from aws_cost_optimizer.analyzers.cost_trends import (
 from aws_cost_optimizer.analyzers.llm import build_prompt
 from aws_cost_optimizer.analyzers.metrics import classify_metrics
 from aws_cost_optimizer.analyzers.recommendations import analyze_recommendations
+from aws_cost_optimizer.analyzers.tags import analyze_tag_coverage
 from aws_cost_optimizer.collectors.cloudwatch import SUPPORTED_SERVICES, CloudWatchCollector
 from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
 from aws_cost_optimizer.collectors.recommendations import RecommendationsCollector
+from aws_cost_optimizer.collectors.tags import TagsCollector
 from aws_cost_optimizer.config import load_config
 from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, Severity, ServiceCost, SeverityThresholds
 from aws_cost_optimizer.reporters.llm import render_analysis_json, stream_analysis
@@ -25,6 +27,7 @@ from aws_cost_optimizer.reporters.terminal import (
     render_metrics,
     render_recommendations,
     render_report,
+    render_tags,
 )
 
 # Maps CE API service names to the display names used by CloudWatchCollector.
@@ -354,6 +357,49 @@ def recommendations(
     filtered = [r for r in recs if SEVERITY_RANK[r.severity] >= SEVERITY_RANK[min_sev]]
 
     render_recommendations(filtered, output, metrics_available)
+
+
+@main.command()
+@click.option("--days", default=None, type=int, help="Lookback window in days (overrides config).")
+@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
+@click.option(
+    "--output",
+    type=click.Choice(["terminal", "json"]),
+    default="terminal",
+    show_default=True,
+    help="Output format.",
+)
+def tags(days: int | None, config_path: str | None, output: str) -> None:
+    """Audit cost allocation tag coverage across AWS services.
+
+    For each tag key in required_tags (config.yaml), shows what percentage of
+    spend per service has no value for that tag. Tags must be activated as cost
+    allocation tags in the AWS Billing console before CE can group costs by them.
+
+    Example config.yaml:
+      required_tags:
+        - Environment
+        - Team
+        - CostCenter
+    """
+    cfg = load_config(config_path)
+
+    if not cfg.required_tags:
+        raise click.UsageError(
+            "No required tags configured.\n"
+            "Set 'required_tags' in config.yaml, for example:\n"
+            "  required_tags:\n    - Environment\n    - Team"
+        )
+
+    lookback = days if days is not None else cfg.lookback_days
+    current_start, end, _ = _date_range(date.today(), lookback)
+
+    collector = TagsCollector()
+    raw = collector.get_untagged_costs(
+        cfg.required_tags, current_start.isoformat(), end.isoformat()
+    )
+    coverages = analyze_tag_coverage(raw)
+    render_tags(coverages, output)
 
 
 @main.command()

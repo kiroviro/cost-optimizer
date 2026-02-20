@@ -19,6 +19,9 @@ class Config:
     metrics_services: list[str] = field(default_factory=lambda: ["ec2", "rds", "lambda", "alb"])
     metric_thresholds: MetricThresholds = field(default_factory=MetricThresholds)
     recommendation_thresholds: RecommendationThresholds = field(default_factory=RecommendationThresholds)
+    required_tags: list[str] = field(default_factory=list)
+    llm_model: str | None = None
+    llm_max_tokens: int = 2048
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -63,6 +66,9 @@ def load_config(path: str | Path | None = None) -> Config:
                 metrics_services=data.get("metrics_services", ["ec2", "rds", "lambda", "alb"]),
                 metric_thresholds=metric_thresholds,
                 recommendation_thresholds=recommendation_thresholds,
+                required_tags=data.get("required_tags", []),
+                llm_model=data.get("llm", {}).get("model"),
+                llm_max_tokens=data.get("llm", {}).get("max_tokens", 2048),
             )
 
     return Config()

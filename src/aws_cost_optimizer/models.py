@@ -145,6 +145,27 @@ class Recommendation:
     resource_name: str | None = None
 
 
+# ── Tag coverage ──────────────────────────────────────────────────────────────
+
+@dataclass
+class ServiceTagGap:
+    """Tag coverage for a single service under one tag key."""
+    service: str
+    total_cost: float
+    untagged_cost: float
+    untagged_pct: float   # 0–100
+
+
+@dataclass
+class TagCoverage:
+    """Tag coverage summary for one required tag key."""
+    tag_key: str
+    total_cost: float
+    untagged_cost: float
+    untagged_pct: float   # 0–100
+    by_service: list[ServiceTagGap]  # sorted by untagged_cost descending
+
+
 def classify_recommendation_severity(
     estimated_savings: float,
     thresholds: RecommendationThresholds,
