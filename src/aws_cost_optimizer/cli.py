@@ -1,3 +1,4 @@
+import os
 import sys
 from datetime import date, timedelta
 
@@ -10,6 +11,7 @@ from aws_cost_optimizer.analyzers.cost_trends import (
     forecast_month_end,
     top_movers,
 )
+from aws_cost_optimizer.analyzers.llm import build_prompt
 from aws_cost_optimizer.analyzers.metrics import classify_metrics
 from aws_cost_optimizer.analyzers.recommendations import analyze_recommendations
 from aws_cost_optimizer.collectors.cloudwatch import SUPPORTED_SERVICES, CloudWatchCollector
@@ -17,6 +19,7 @@ from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
 from aws_cost_optimizer.collectors.recommendations import RecommendationsCollector
 from aws_cost_optimizer.config import load_config
 from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, Severity, ServiceCost, SeverityThresholds
+from aws_cost_optimizer.reporters.llm import render_analysis_json, stream_analysis
 from aws_cost_optimizer.reporters.terminal import (
     render_alerts,
     render_metrics,
@@ -343,3 +346,126 @@ def recommendations(
     filtered = [r for r in recs if SEVERITY_RANK[r.severity] >= SEVERITY_RANK[min_sev]]
 
     render_recommendations(filtered, output, metrics_available)
+
+
+@main.command()
+@click.option(
+    "--model",
+    default=None,
+    help="Claude model ID (e.g. claude-sonnet-4-6). Required if llm.model is not set in config.",
+)
+@click.option("--days", default=None, type=int, help="CE lookback in days (overrides config).")
+@click.option(
+    "--window",
+    type=click.Choice(["1d", "3d", "7d", "2w", "1m", "1q"]),
+    default=None,
+    help="CloudWatch lookback window (overrides config metric_window).",
+)
+@click.option(
+    "--max-tokens",
+    default=None,
+    type=int,
+    help="Maximum tokens for the LLM response (overrides config llm.max_tokens).",
+)
+@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
+@click.option(
+    "--output",
+    type=click.Choice(["terminal", "json"]),
+    default="terminal",
+    show_default=True,
+    help="Output format. 'terminal' streams the response; 'json' collects it first.",
+)
+def analyze(
+    model: str | None,
+    days: int | None,
+    window: str | None,
+    max_tokens: int | None,
+    config_path: str | None,
+    output: str,
+) -> None:
+    """Run all checks and produce an AI-powered cost analysis.
+
+    Collects cost trends, anomalies, CloudWatch utilization, and recommendations,
+    then passes the consolidated data to Claude for a natural-language summary
+    with prioritized actions.
+
+    Requires ANTHROPIC_API_KEY environment variable and a model configured via
+    --model or llm.model in config.yaml.
+    """
+    cfg = load_config(config_path)
+
+    effective_model = model or cfg.llm_model
+    if not effective_model:
+        raise click.UsageError(
+            "No model configured. Pass --model MODEL or set 'llm:\\n  model: <model-id>' in config.yaml.\n"
+            "Available models: claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5-20251001"
+        )
+
+    api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not api_key:
+        raise click.UsageError(
+            "ANTHROPIC_API_KEY environment variable is not set."
+        )
+
+    effective_days = days if days is not None else cfg.lookback_days
+    effective_window = window or cfg.metric_window
+    effective_max_tokens = max_tokens if max_tokens is not None else cfg.llm_max_tokens
+    today = date.today()
+
+    # ── Cost Explorer data ────────────────────────────────────────────────────
+    cost_collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
+    current_start, end, prior_start = _date_range(today, effective_days)
+
+    daily_costs = cost_collector.get_daily_costs(current_start, end)
+    services_current = cost_collector.get_service_costs(current_start, end)
+    services_prior = cost_collector.get_service_costs(prior_start, current_start)
+
+    anomalies = compute_period_delta(services_current, services_prior, cfg.severity_thresholds)
+    mtd = compute_mtd(daily_costs)
+    forecast = forecast_month_end(daily_costs)
+    currency = daily_costs[0].currency if daily_costs else "USD"
+
+    # ── CloudWatch metrics (optional) ─────────────────────────────────────────
+    summaries: list = []
+    try:
+        cw_collector = CloudWatchCollector()
+        raw_summaries = cw_collector.get_metrics(SUPPORTED_SERVICES, effective_window)
+        classify_metrics(raw_summaries, cfg.metric_thresholds)
+        summaries = raw_summaries  # only assign after full classification succeeds
+    except Exception:
+        pass
+
+    # ── Recommendations ───────────────────────────────────────────────────────
+    service_costs = _build_service_costs(services_current)
+
+    recs: list = []
+    try:
+        rec_collector = RecommendationsCollector()
+        unattached = rec_collector.get_unattached_volumes()
+        rightsizing = rec_collector.get_rightsizing_recommendations()
+        recs = analyze_recommendations(
+            metrics=summaries,
+            service_costs=service_costs,
+            unattached_volumes=unattached,
+            rightsizing=rightsizing,
+            thresholds=cfg.recommendation_thresholds,
+        )
+    except Exception:
+        pass
+
+    # ── Build prompt and call LLM ─────────────────────────────────────────────
+    system_prompt, user_prompt = build_prompt(
+        anomalies=anomalies,
+        summaries=summaries,
+        recommendations=recs,
+        mtd=mtd,
+        forecast=forecast,
+        currency=currency,
+        lookback_days=effective_days,
+        window=effective_window,
+    )
+
+    if output == "json":
+        render_analysis_json(system_prompt, user_prompt, effective_model, api_key, effective_max_tokens)
+    else:
+        stream_analysis(system_prompt, user_prompt, effective_model, api_key, effective_max_tokens)
