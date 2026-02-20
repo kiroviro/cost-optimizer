@@ -45,3 +45,22 @@ metric_thresholds:
   critical_pct: 80.0         # avg utilization % → CRITICAL
   warning_error_rate: 1.0    # TotalErrorRate % → WARNING
   critical_error_rate: 5.0   # TotalErrorRate % → CRITICAL
+
+# ── recommendations command ───────────────────────────────────────────────────
+
+# Thresholds for heuristic recommendation checks.
+recommendation_thresholds:
+  # Utilization / activity thresholds
+  idle_cpu_pct: 5.0               # EC2/RDS/EKS avg CPU below this → idle
+  underutilized_cpu_pct: 20.0     # EC2 avg CPU below this → rightsizing candidate
+  idle_memory_pct: 20.0           # EKS avg node memory below this → underutilized
+  idle_connections: 5.0           # RDS avg connections below this → idle
+  high_error_rate_pct: 5.0        # Lambda/CloudFront error rate above this → flagged
+  stale_invocations_threshold: 1.0  # Lambda avg invocations/CloudWatch period below this → stale
+  low_throughput_pct: 10.0        # EBS avg throughput % below this → low-throughput
+  large_bucket_gb: 1000.0         # S3 bucket size above this (GiB) → review lifecycle policies
+  high_nat_bytes_gb: 100.0        # NAT Gateway avg bytes/period above this (GiB) → review endpoints
+  idle_alb_requests: 1.0          # ALB avg requests/period below this → idle
+  # Severity classification by estimated monthly savings
+  medium_savings: 100.0           # $100+/month → MEDIUM severity
+  high_savings: 500.0             # $500+/month → HIGH severity

@@ -11,11 +11,30 @@ from aws_cost_optimizer.analyzers.cost_trends import (
     top_movers,
 )
 from aws_cost_optimizer.analyzers.metrics import classify_metrics
+from aws_cost_optimizer.analyzers.recommendations import analyze_recommendations
 from aws_cost_optimizer.collectors.cloudwatch import SUPPORTED_SERVICES, CloudWatchCollector
 from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
+from aws_cost_optimizer.collectors.recommendations import RecommendationsCollector
 from aws_cost_optimizer.config import load_config
-from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, Severity, SeverityThresholds
-from aws_cost_optimizer.reporters.terminal import render_alerts, render_metrics, render_report
+from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, Severity, ServiceCost, SeverityThresholds
+from aws_cost_optimizer.reporters.terminal import (
+    render_alerts,
+    render_metrics,
+    render_recommendations,
+    render_report,
+)
+
+# Maps CE API service names to the display names used by CloudWatchCollector.
+_CE_SERVICE_TO_KEY: dict[str, str] = {
+    "Amazon EC2": "EC2",
+    "Amazon Relational Database Service": "RDS",
+    "AWS Lambda": "Lambda",
+    "Amazon Elastic Load Balancing": "ALB",
+    "Amazon Elastic Kubernetes Service": "EKS",
+    "Amazon Simple Storage Service": "S3",
+    "Amazon Virtual Private Cloud": "NAT Gateway",
+    "Amazon CloudFront": "CloudFront",
+}
 
 
 def _compute_alert_trends(
@@ -220,3 +239,107 @@ def metrics(
     classify_metrics(summaries, cfg.metric_thresholds)
 
     render_metrics(summaries, effective_window, effective_services, output, breakdown)
+
+
+def _build_service_costs(raw_costs: list[ServiceCost]) -> dict[str, float]:
+    """Aggregate CE service costs into a dict keyed by CloudWatch display name."""
+    costs: dict[str, float] = {}
+    for sc in raw_costs:
+        key = _CE_SERVICE_TO_KEY.get(sc.service)
+        if key:
+            costs[key] = costs.get(key, 0.0) + sc.cost
+    # EBS is billed under EC2; share the same cost pool.
+    costs["EBS"] = costs.get("EC2", 0.0)
+    return costs
+
+
+@main.command()
+@click.option(
+    "--service",
+    "services",
+    multiple=True,
+    type=click.Choice([*SUPPORTED_SERVICES, "all"]),
+    help=(
+        "Services to check. Repeat for multiple (e.g. --service ec2 --service rds). "
+        "Defaults to all supported services. Use 'all' explicitly for the same."
+    ),
+)
+@click.option(
+    "--window",
+    type=click.Choice(["1d", "3d", "7d", "2w", "1m", "1q"]),
+    default=None,
+    help="CloudWatch lookback window for utilization metrics (overrides config metric_window).",
+)
+@click.option(
+    "--min-severity",
+    type=click.Choice(["LOW", "MEDIUM", "HIGH"]),
+    default="LOW",
+    show_default=True,
+    help="Minimum severity level to include in output.",
+)
+@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
+@click.option(
+    "--output",
+    type=click.Choice(["terminal", "json"]),
+    default="terminal",
+    show_default=True,
+    help="Output format.",
+)
+def recommendations(
+    services: tuple[str, ...],
+    window: str | None,
+    min_severity: str,
+    config_path: str | None,
+    output: str,
+) -> None:
+    """Surface cost optimization recommendations using heuristic analysis.
+
+    Combines CloudWatch utilization metrics with Cost Explorer spend data to
+    identify idle resources, rightsizing candidates, and infrastructure waste.
+    Results are sorted by estimated monthly savings (highest first).
+
+    If CloudWatch metrics are unavailable, metric-based checks are skipped but
+    EBS unattached volume detection and EC2 rightsizing still run.
+    """
+    cfg = load_config(config_path)
+    today = date.today()
+
+    effective_services = (
+        SUPPORTED_SERVICES if not services or "all" in services else list(services)
+    )
+    effective_window = window or cfg.metric_window
+
+    # Fetch 30-day CE service costs for savings estimates.
+    cost_collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
+    cost_end = today + timedelta(days=1)
+    cost_start = today - timedelta(days=29)
+    raw_costs = cost_collector.get_service_costs(cost_start, cost_end)
+    service_costs = _build_service_costs(raw_costs)
+
+    # Fetch CloudWatch metrics (optional — EBS/rightsizing checks run regardless).
+    metrics: list = []
+    metrics_available = True
+    try:
+        cw_collector = CloudWatchCollector()
+        metrics = cw_collector.get_metrics(effective_services, effective_window)
+        classify_metrics(metrics, cfg.metric_thresholds)
+    except Exception:
+        metrics_available = False
+
+    # Fetch recommendations-specific data.
+    rec_collector = RecommendationsCollector()
+    unattached_volumes = rec_collector.get_unattached_volumes()
+    rightsizing = rec_collector.get_rightsizing_recommendations()
+
+    recs = analyze_recommendations(
+        metrics=metrics,
+        service_costs=service_costs,
+        unattached_volumes=unattached_volumes,
+        rightsizing=rightsizing,
+        thresholds=cfg.recommendation_thresholds,
+    )
+
+    min_sev = Severity(min_severity)
+    filtered = [r for r in recs if SEVERITY_RANK[r.severity] >= SEVERITY_RANK[min_sev]]
+
+    render_recommendations(filtered, output, metrics_available)

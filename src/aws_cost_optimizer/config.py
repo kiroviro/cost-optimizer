@@ -3,7 +3,7 @@ from pathlib import Path
 
 import yaml
 
-from aws_cost_optimizer.models import MetricThresholds, SeverityThresholds
+from aws_cost_optimizer.models import MetricThresholds, RecommendationThresholds, SeverityThresholds
 
 _ALL_METRIC_SERVICES = ["ec2", "rds", "lambda", "alb", "eks", "ebs", "s3", "natgateway", "cloudfront"]
 
@@ -18,6 +18,7 @@ class Config:
     metric_window: str = "7d"
     metrics_services: list[str] = field(default_factory=lambda: ["ec2", "rds", "lambda", "alb"])
     metric_thresholds: MetricThresholds = field(default_factory=MetricThresholds)
+    recommendation_thresholds: RecommendationThresholds = field(default_factory=RecommendationThresholds)
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -46,6 +47,12 @@ def load_config(path: str | Path | None = None) -> Config:
                 **{k: v for k, v in metric_data.items() if k in valid_metric_keys}
             )
 
+            valid_rec_keys = {f.name for f in fields(RecommendationThresholds)}
+            rec_data = data.get("recommendation_thresholds", {})
+            recommendation_thresholds = RecommendationThresholds(
+                **{k: v for k, v in rec_data.items() if k in valid_rec_keys}
+            )
+
             return Config(
                 lookback_days=data.get("lookback_days", 30),
                 top_n_services=data.get("top_n_services", 10),
@@ -55,6 +62,7 @@ def load_config(path: str | Path | None = None) -> Config:
                 metric_window=data.get("metric_window", "7d"),
                 metrics_services=data.get("metrics_services", ["ec2", "rds", "lambda", "alb"]),
                 metric_thresholds=metric_thresholds,
+                recommendation_thresholds=recommendation_thresholds,
             )
 
     return Config()

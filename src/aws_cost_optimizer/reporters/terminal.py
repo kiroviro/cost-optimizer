@@ -13,6 +13,7 @@ from aws_cost_optimizer.models import (
     DailyCost,
     MetricStatus,
     MetricSummary,
+    Recommendation,
     Severity,
 )
 
@@ -411,6 +412,108 @@ def _render_metrics_terminal(
 
         console.print(breakdown_table)
         console.print()
+
+
+# ---------------------------------------------------------------------------
+# Recommendations
+# ---------------------------------------------------------------------------
+
+def render_recommendations(
+    recommendations: list[Recommendation],
+    output_format: str = "terminal",
+    metrics_available: bool = True,
+) -> None:
+    if output_format == "json":
+        _render_recommendations_json(recommendations, metrics_available)
+        return
+    _render_recommendations_terminal(recommendations, metrics_available)
+
+
+def _render_recommendations_terminal(
+    recommendations: list[Recommendation],
+    metrics_available: bool,
+) -> None:
+    if not metrics_available:
+        console.print(
+            "[yellow]⚠ CloudWatch metrics unavailable — metric-based checks skipped.[/yellow]\n"
+        )
+
+    table = Table(
+        title="Cost Optimization Recommendations",
+        show_header=True,
+        header_style="bold magenta",
+    )
+    table.add_column("Service", style="cyan", no_wrap=True)
+    table.add_column("Resource", no_wrap=True)
+    table.add_column("Finding", no_wrap=True)
+    table.add_column("Est. Savings/mo", justify="right")
+    table.add_column("Severity", justify="center")
+
+    for rec in recommendations:
+        label = (
+            f"{rec.resource_name} ({rec.resource_id})"
+            if rec.resource_name and rec.resource_name != rec.resource_id
+            else rec.resource_id
+        )
+        table.add_row(
+            rec.service,
+            label,
+            rec.title,
+            _fmt_cost(rec.estimated_savings) if rec.estimated_savings > 0 else "—",
+            _severity_badge(rec.severity),
+        )
+
+    console.print(table)
+
+    if not recommendations:
+        console.print(
+            "[green]✓ No recommendations found — your infrastructure looks well-optimized.[/green]\n"
+        )
+        return
+
+    total = sum(r.estimated_savings for r in recommendations)
+    high_count = sum(1 for r in recommendations if r.severity == Severity.HIGH)
+    med_count = sum(1 for r in recommendations if r.severity == Severity.MEDIUM)
+
+    sev_parts = []
+    if high_count:
+        sev_parts.append(f"[bold red]{high_count} HIGH[/bold red]")
+    if med_count:
+        sev_parts.append(f"[yellow]{med_count} MEDIUM[/yellow]")
+    sev_prefix = "  ".join(sev_parts) + " — " if sev_parts else ""
+
+    console.print(
+        f"{sev_prefix}[bold]{len(recommendations)} recommendation(s)[/bold] "
+        f"with up to [bold green]{_fmt_cost(total)}[/bold green]/month in potential savings.\n"
+    )
+
+    for rec in recommendations:
+        label = rec.resource_name or rec.resource_id
+        console.print(f"  [cyan]{rec.service}/{label}[/cyan]: {rec.detail}")
+    console.print()
+
+
+def _render_recommendations_json(
+    recommendations: list[Recommendation],
+    metrics_available: bool,
+) -> None:
+    def _to_dict(r: Recommendation) -> dict:
+        return {
+            "resource_id": r.resource_id,
+            "resource_name": r.resource_name,
+            "service": r.service,
+            "heuristic": r.heuristic,
+            "title": r.title,
+            "detail": r.detail,
+            "estimated_savings": r.estimated_savings,
+            "severity": r.severity.value,
+        }
+
+    print(json.dumps({
+        "schema_version": 1,
+        "metrics_available": metrics_available,
+        "recommendations": [_to_dict(r) for r in recommendations],
+    }, indent=2))
 
 
 def _render_metrics_json(

@@ -106,3 +106,49 @@ class MetricSummary:
     resource_id: str | None = None    # None → fleet aggregate
     resource_name: str | None = None  # human-readable (Name tag, function name…)
     status: MetricStatus = field(default=MetricStatus.HEALTHY)
+
+
+# ── Recommendations ───────────────────────────────────────────────────────────
+
+@dataclass
+class RecommendationThresholds:
+    """Thresholds for heuristic recommendation checks."""
+    # Utilization / activity thresholds
+    idle_cpu_pct: float = 5.0            # EC2/RDS/EKS avg CPU below this → idle
+    underutilized_cpu_pct: float = 20.0  # EC2 avg CPU below this → rightsizing candidate
+    idle_memory_pct: float = 20.0        # EKS avg node memory below this → underutilized
+    idle_connections: float = 5.0        # RDS avg connections below this → idle
+    high_error_rate_pct: float = 5.0     # Lambda/CloudFront error rate above this → flagged
+    stale_invocations_threshold: float = 1.0  # Lambda avg invocations/period below this → stale
+    low_throughput_pct: float = 10.0     # EBS avg throughput % below this → low-throughput
+    large_bucket_gb: float = 1000.0      # S3 bucket size above this (GiB) → flagged
+    high_nat_bytes_gb: float = 100.0     # NAT Gateway avg bytes/period above this (GiB) → flagged
+    idle_alb_requests: float = 1.0       # ALB avg requests/period below this → idle
+    # Severity thresholds (by estimated monthly savings)
+    medium_savings: float = 100.0        # $100+/month → MEDIUM
+    high_savings: float = 500.0          # $500+/month → HIGH
+
+
+@dataclass
+class Recommendation:
+    """A single cost optimization recommendation for a specific resource."""
+    resource_id: str
+    service: str           # e.g. "EC2", "EBS", "Lambda"
+    heuristic: str         # e.g. "idle_ec2", "unattached_ebs"
+    title: str             # e.g. "Idle EC2 instance"
+    detail: str            # human-readable explanation with metric values
+    estimated_savings: float  # $/month; 0.0 if unknown
+    severity: Severity
+    resource_name: str | None = None
+
+
+def classify_recommendation_severity(
+    estimated_savings: float,
+    thresholds: RecommendationThresholds,
+) -> Severity:
+    """Classify recommendation severity based on estimated monthly savings."""
+    if estimated_savings >= thresholds.high_savings:
+        return Severity.HIGH
+    if estimated_savings >= thresholds.medium_savings:
+        return Severity.MEDIUM
+    return Severity.LOW
