@@ -244,6 +244,16 @@ class TestBuildPrompt:
         _, user_p = build_prompt([], [], [], 0.0, None)
         assert "RECOMMENDATIONS" not in user_p
 
+    def test_failed_sources_are_named_in_the_prompt(self) -> None:
+        gap = "CloudWatch metrics for rds unavailable (AccessDeniedException)"
+        _, user_p = build_prompt([], [], [], 0.0, None, data_gaps=[gap])
+        assert "DATA GAPS" in user_p
+        assert gap in user_p
+
+    def test_data_gaps_section_absent_when_all_sources_answered(self) -> None:
+        _, user_p = build_prompt([], [], [], 0.0, None)
+        assert "DATA GAPS" not in user_p
+
     def test_forecast_in_prompt_when_provided(self) -> None:
         _, user_p = build_prompt([], [], [], 1000.0, 1500.0)
         assert "1,500.00" in user_p

@@ -41,11 +41,14 @@ def build_prompt(
     currency: str = "USD",
     lookback_days: int = 30,
     window: str = "7d",
+    data_gaps: list[str] | None = None,
 ) -> tuple[str, str]:
     """Return (system_prompt, user_prompt) for the analyze command.
 
     Each data source becomes a clearly labelled section. Empty sections are
     omitted so the prompt stays concise even if some checks returned no data.
+    Sources that failed are listed in their own section, so the model does
+    not read a missing section as a clean result.
     """
     sections: list[str] = []
 
@@ -60,6 +63,9 @@ def build_prompt(
 
     if recommendations:
         sections.append(_fmt_recommendations(recommendations))
+
+    if data_gaps:
+        sections.append(_fmt_data_gaps(data_gaps))
 
     user_prompt = _USER_TEMPLATE.format(sections="\n\n".join(sections))
     return _SYSTEM_PROMPT, user_prompt
@@ -116,4 +122,14 @@ def _fmt_recommendations(recs: list[Recommendation]) -> str:
             f"- [{r.severity.value}] {r.service} / {r.resource_name or r.resource_id}: "
             f"{r.title} — {r.detail} ({savings_str})"
         )
+    return "\n".join(lines)
+
+
+def _fmt_data_gaps(data_gaps: list[str]) -> str:
+    lines = [
+        "## DATA GAPS (sources that could not be read)",
+        "The data below is missing from this snapshot. Say so in the report and do "
+        "not describe the affected areas as healthy or as having no savings.",
+    ]
+    lines.extend(f"- {gap}" for gap in data_gaps)
     return "\n".join(lines)

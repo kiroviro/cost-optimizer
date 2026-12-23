@@ -1,6 +1,7 @@
 import json
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -27,6 +28,18 @@ _SEVERITY_STYLES: dict[Severity, tuple[str, str]] = {
     Severity.MEDIUM: ("MED", "yellow"),
     Severity.LOW: ("LOW", "dim"),
 }
+
+
+def render_data_gaps(data_gaps: list[str] | None) -> None:
+    """Name the sources that failed, so missing data is not read as a clean result."""
+    if not data_gaps:
+        return
+    console.print(
+        "[bold yellow]⚠ Incomplete data — these sources could not be read:[/bold yellow]"
+    )
+    for gap in data_gaps:
+        console.print(f"  [yellow]•[/yellow] {escape(gap)}")
+    console.print()
 
 
 def _fmt_cost(amount: float, currency: str = "USD") -> str:
@@ -316,11 +329,13 @@ def render_metrics(
     services: list[str],
     output_format: str = "terminal",
     show_breakdown: bool = True,
+    data_gaps: list[str] | None = None,
 ) -> None:
     if output_format == "json":
-        _render_metrics_json(summaries, window, services)
+        _render_metrics_json(summaries, window, services, data_gaps)
         return
-    _render_metrics_terminal(summaries, window, services, show_breakdown)
+    _render_metrics_terminal(summaries, window, services, show_breakdown, bool(data_gaps))
+    render_data_gaps(data_gaps)
 
 
 def _render_metrics_terminal(
@@ -328,6 +343,7 @@ def _render_metrics_terminal(
     window: str,
     services: list[str],
     show_breakdown: bool,
+    incomplete: bool = False,
 ) -> None:
     fleet = [s for s in summaries if s.resource_id is None]
     per_resource = [s for s in summaries if s.resource_id is not None]
@@ -365,6 +381,8 @@ def _render_metrics_terminal(
             f"[yellow]{warning} WARNING[/yellow] — "
             "review resource sizing or recent deployments.\n"
         )
+    elif incomplete:
+        console.print("No CRITICAL or WARNING metric among those that could be read.\n")
     else:
         console.print("[green]✓ All fleet metrics within healthy thresholds.[/green]\n")
 
@@ -425,16 +443,19 @@ def render_recommendations(
     recommendations: list[Recommendation],
     output_format: str = "terminal",
     metrics_available: bool = True,
+    data_gaps: list[str] | None = None,
 ) -> None:
     if output_format == "json":
-        _render_recommendations_json(recommendations, metrics_available)
+        _render_recommendations_json(recommendations, metrics_available, data_gaps)
         return
-    _render_recommendations_terminal(recommendations, metrics_available)
+    _render_recommendations_terminal(recommendations, metrics_available, bool(data_gaps))
+    render_data_gaps(data_gaps)
 
 
 def _render_recommendations_terminal(
     recommendations: list[Recommendation],
     metrics_available: bool,
+    incomplete: bool = False,
 ) -> None:
     if not metrics_available:
         console.print(
@@ -468,6 +489,9 @@ def _render_recommendations_terminal(
 
     console.print(table)
 
+    if not recommendations and incomplete:
+        console.print("No recommendations from the sources that could be read.\n")
+        return
     if not recommendations:
         console.print(
             "[green]✓ No recommendations found — your infrastructure looks well-optimized.[/green]\n"
@@ -499,6 +523,7 @@ def _render_recommendations_terminal(
 def _render_recommendations_json(
     recommendations: list[Recommendation],
     metrics_available: bool,
+    data_gaps: list[str] | None = None,
 ) -> None:
     def _to_dict(r: Recommendation) -> dict:
         return {
@@ -516,11 +541,15 @@ def _render_recommendations_json(
         "schema_version": 1,
         "metrics_available": metrics_available,
         "recommendations": [_to_dict(r) for r in recommendations],
+        "data_gaps": data_gaps or [],
     }, indent=2))
 
 
 def _render_metrics_json(
-    summaries: list[MetricSummary], window: str, services: list[str]
+    summaries: list[MetricSummary],
+    window: str,
+    services: list[str],
+    data_gaps: list[str] | None = None,
 ) -> None:
     def _to_dict(s: MetricSummary) -> dict:
         return {
@@ -541,6 +570,7 @@ def _render_metrics_json(
         "services": services,
         "fleet": [_to_dict(s) for s in summaries if s.resource_id is None],
         "resources": [_to_dict(s) for s in summaries if s.resource_id is not None],
+        "data_gaps": data_gaps or [],
     }, indent=2))
 
 
@@ -640,11 +670,13 @@ def render_correlate(
     mode: str,
     min_severity: str,
     output_format: str = "terminal",
+    data_gaps: list[str] | None = None,
 ) -> None:
     if output_format == "json":
-        _render_correlate_json(correlated, mode, min_severity)
+        _render_correlate_json(correlated, mode, min_severity, data_gaps)
         return
     _render_correlate_terminal(correlated, mode, min_severity)
+    render_data_gaps(data_gaps)
 
 
 def _render_correlate_terminal(
@@ -707,6 +739,7 @@ def _render_correlate_json(
     correlated: list[CorrelatedAnomaly],
     mode: str,
     min_severity: str,
+    data_gaps: list[str] | None = None,
 ) -> None:
     def _evt_to_dict(e: ChangeEvent) -> dict:
         return {
@@ -733,4 +766,5 @@ def _render_correlate_json(
             }
             for ca in correlated
         ],
+        "data_gaps": data_gaps or [],
     }, indent=2))

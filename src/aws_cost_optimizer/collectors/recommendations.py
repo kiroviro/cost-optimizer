@@ -9,10 +9,10 @@ Fetches data not covered by existing collectors:
 from __future__ import annotations
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from tenacity import retry
 
-from aws_cost_optimizer.collectors.retry import RETRY
+from aws_cost_optimizer.collectors.retry import RETRY, error_label
 from aws_cost_optimizer.models import RI_SERVICE_DISPLAY
 
 # Services asked for RI purchase recommendations.
@@ -24,19 +24,43 @@ _RI_UTILIZATION_SERVICES = [s for s in _RI_SERVICES if s != "Amazon DynamoDB"]
 # Savings Plans types supported by GetSavingsPlansPurchaseRecommendation.
 _SP_TYPES = ["COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP"]
 
-# CE error codes that mean "feature unavailable" — degrade gracefully.
-_DEGRADED_CODES = {"AccessDeniedException", "OptInRequired", "ResourceNotFoundException"}
+# Cost Explorer answers with this code when the account has nothing of the kind
+# (no reservations, no Savings Plans): an empty result, not a failure.
+_NO_DATA_CODE = "DataUnavailableException"
 
 
 class RecommendationsCollector:
+    """Every method returns what it could read and never raises on an AWS error.
+
+    A source that could not be read (access denied, feature not enabled,
+    throttling) is recorded in `self.warnings`, so the caller can tell
+    "nothing to recommend" from "could not look".
+    """
+
     def __init__(self, region: str = "us-east-1"):
         self._ec2 = boto3.client("ec2", region_name=region)
         # Cost Explorer is a global service; always use us-east-1.
         self._ce = boto3.client("ce", region_name="us-east-1")
+        self.warnings: list[str] = []
 
-    @retry(**RETRY)
+    def _record_failures(self, source: str, failed: dict[str, list[str]]) -> None:
+        """Add one warning per error code. `failed` maps the code to what it hit."""
+        for label, names in failed.items():
+            if label == _NO_DATA_CODE:
+                continue
+            scope = f" for {', '.join(names)}" if names else ""
+            self.warnings.append(f"{source} unavailable{scope} ({label})")
+
     def get_unattached_volumes(self) -> list[dict]:
         """Return EBS volumes not attached to any instance (state=available)."""
+        try:
+            return self._list_available_volumes()
+        except (ClientError, BotoCoreError) as error:
+            self._record_failures("Unattached EBS volumes", {error_label(error): []})
+            return []
+
+    @retry(**RETRY)
+    def _list_available_volumes(self) -> list[dict]:
         volumes: list[dict] = []
         paginator = self._ec2.get_paginator("describe_volumes")
         for page in paginator.paginate(
@@ -48,7 +72,6 @@ class RecommendationsCollector:
     def get_rightsizing_recommendations(self) -> list[dict]:
         """Return EC2 rightsizing recommendations from Cost Explorer.
 
-        Returns an empty list when the feature is not enabled or access is denied.
         Rightsizing Recommendations requires at least 14 days of usage data and
         the Cost Optimization Hub or Rightsizing feature enabled in Cost Explorer.
         """
@@ -70,10 +93,8 @@ class RecommendationsCollector:
                 next_token = resp.get("NextPageToken")
                 if not next_token:
                     break
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
-                return results
-            raise
+        except ClientError as error:
+            self._record_failures("EC2 rightsizing recommendations", {error_label(error): []})
         return results
 
     def get_ri_utilization(self, start: str, end: str) -> list[dict]:
@@ -83,10 +104,10 @@ class RecommendationsCollector:
         with a SERVICE filter and the period total is read.
 
         Each dict has: service, utilization_pct, unrealized_savings, purchased_hours.
-        Services without reservations are omitted. Returns an empty list when
-        access is denied.
+        Services without reservations are omitted.
         """
         results: list[dict] = []
+        failed: dict[str, list[str]] = {}
         for service in _RI_UTILIZATION_SERVICES:
             try:
                 resp = self._ce.get_reservation_utilization(
@@ -94,10 +115,9 @@ class RecommendationsCollector:
                     Granularity="MONTHLY",
                     Filter={"Dimensions": {"Key": "SERVICE", "Values": [service]}},
                 )
-            except ClientError as exc:
-                if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
-                    continue
-                raise
+            except ClientError as error:
+                failed.setdefault(error_label(error), []).append(RI_SERVICE_DISPLAY[service])
+                continue
 
             util = resp.get("Total", {})
             try:
@@ -113,22 +133,22 @@ class RecommendationsCollector:
                     "unrealized_savings": unrealized_savings,
                     "purchased_hours": purchased_hours,
                 })
+        self._record_failures("Reserved Instance utilization", failed)
         return results
 
     def get_sp_utilization(self, start: str, end: str) -> list[dict]:
         """Return account-level Savings Plans utilization for the given date range.
 
         Returns a list with one dict (total commitment/utilization), or empty list
-        if no Savings Plans exist or access is denied.
+        if no Savings Plans exist.
         """
         try:
             resp = self._ce.get_savings_plans_utilization(
                 TimePeriod={"Start": start, "End": end},
             )
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
-                return []
-            raise
+        except ClientError as error:
+            self._record_failures("Savings Plans utilization", {error_label(error): []})
+            return []
 
         total = resp.get("Total", {})
         util = total.get("Utilization", {})
@@ -152,9 +172,9 @@ class RecommendationsCollector:
 
         Each dict has: service, estimated_monthly_savings, recommendation_count.
         Services with no recommendation or zero savings are omitted.
-        Returns an empty list on access errors.
         """
         results: list[dict] = []
+        failed: dict[str, list[str]] = {}
         for service in _RI_SERVICES:
             try:
                 resp = self._ce.get_reservation_purchase_recommendation(
@@ -163,24 +183,23 @@ class RecommendationsCollector:
                     TermInYears="ONE_YEAR",
                     PaymentOption="NO_UPFRONT",
                 )
-            except ClientError as exc:
-                if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
-                    continue
-                raise
+            except ClientError as error:
+                failed.setdefault(error_label(error), []).append(RI_SERVICE_DISPLAY[service])
+                continue
 
             for rec in resp.get("Recommendations", []):
                 summary = rec.get("RecommendationSummary", {})
                 try:
                     savings = float(summary.get("TotalEstimatedMonthlySavingsAmount") or 0)
-                    count = int(float(summary.get("NumberOfRecommendations") or 0))
                 except (TypeError, ValueError):
                     continue
                 if savings > 0:
                     results.append({
                         "service": service,
                         "estimated_monthly_savings": savings,
-                        "recommendation_count": count,
+                        "recommendation_count": len(rec.get("RecommendationDetails", [])),
                     })
+        self._record_failures("Reserved Instance purchase recommendations", failed)
         return results
 
     def get_sp_purchase_recommendations(self) -> list[dict]:
@@ -188,9 +207,9 @@ class RecommendationsCollector:
 
         Each dict has: sp_type, estimated_monthly_savings, hourly_commitment.
         SP types with no recommendation or zero savings are omitted.
-        Returns an empty list on access errors.
         """
         results: list[dict] = []
+        failed: dict[str, list[str]] = {}
         for sp_type in _SP_TYPES:
             try:
                 resp = self._ce.get_savings_plans_purchase_recommendation(
@@ -199,10 +218,9 @@ class RecommendationsCollector:
                     PaymentOption="NO_UPFRONT",
                     LookbackPeriodInDays="THIRTY_DAYS",
                 )
-            except ClientError as exc:
-                if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
-                    continue
-                raise
+            except ClientError as error:
+                failed.setdefault(error_label(error), []).append(sp_type)
+                continue
 
             rec = resp.get("SavingsPlansPurchaseRecommendation", {})
             summary = rec.get("SavingsPlansPurchaseRecommendationSummary", {})
@@ -217,4 +235,5 @@ class RecommendationsCollector:
                     "estimated_monthly_savings": savings,
                     "hourly_commitment": hourly,
                 })
+        self._record_failures("Savings Plans purchase recommendations", failed)
         return results

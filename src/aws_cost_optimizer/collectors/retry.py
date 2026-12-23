@@ -22,14 +22,17 @@ _TRANSIENT_CODES = frozenset({
 })
 
 
-def error_code(error: ClientError) -> str:
-    return error.response.get("Error", {}).get("Code", "")
+def error_label(error: BaseException) -> str:
+    """Short name of a failure for messages: the AWS error code, else the exception type."""
+    if isinstance(error, ClientError):
+        return error.response.get("Error", {}).get("Code", "") or "ClientError"
+    return type(error).__name__
 
 
 def is_transient(error: BaseException) -> bool:
     """True when another attempt can succeed: throttling, AWS faults, network."""
     if isinstance(error, ClientError):
-        return error_code(error) in _TRANSIENT_CODES
+        return error_label(error) in _TRANSIENT_CODES
     return isinstance(error, (BotoConnectionError, HTTPClientError))
 
 

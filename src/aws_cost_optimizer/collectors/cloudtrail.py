@@ -7,7 +7,7 @@ import boto3
 from botocore.exceptions import ClientError
 from tenacity import retry, wait_exponential
 
-from aws_cost_optimizer.collectors.retry import RETRY, error_code
+from aws_cost_optimizer.collectors.retry import RETRY, error_label
 from aws_cost_optimizer.models import ChangeEvent
 
 # LookupEvents allows 2 requests per second per account: back off longer.
@@ -188,7 +188,7 @@ class CloudTrailCollector:
 
         except ClientError as error:
             self.warnings.append(
-                f"CloudTrail lookup for {ce_service} failed ({error_code(error)}): "
+                f"CloudTrail lookup for {ce_service} failed ({error_label(error)}): "
                 f"{len(results)} event(s) collected before the error"
             )
 

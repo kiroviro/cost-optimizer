@@ -1,10 +1,118 @@
-"""CLI tests — collectors are replaced by fakes, no AWS calls."""
+"""CLI tests — every boto3 client is a mock, no AWS calls."""
+import json
 from datetime import date, datetime, timedelta, timezone
+from unittest.mock import MagicMock, patch
 
 import pytest
+from click.testing import CliRunner
 
 from aws_cost_optimizer import cli
-from tests.helpers import make_service
+from aws_cost_optimizer.config import Config
+from tests.helpers import client_error, make_service
+
+TODAY = date(2026, 3, 1)
+EC2 = "Amazon Elastic Compute Cloud - Compute"
+NO_ACCESS = "AccessDeniedException"
+
+
+def _cost_and_usage(**request) -> dict:
+    """Answer GetCostAndUsage: 300 USD of EC2 in windows ending today, nothing before.
+
+    Every period comparison therefore sees a HIGH anomaly for EC2.
+    """
+    period = request["TimePeriod"]
+    amount = "300.0" if period["End"] == TODAY.isoformat() else "0.0"
+    cost = {"UnblendedCost": {"Amount": amount, "Unit": "USD"}}
+    groups = [{"Keys": [EC2], "Metrics": cost}] if "GroupBy" in request else []
+    return {"ResultsByTime": [{"TimePeriod": period, "Total": cost, "Groups": groups}]}
+
+
+@pytest.fixture
+def cloud(monkeypatch):
+    """Mock every boto3 client: an account with EC2 spend and no resources.
+
+    Returns the clients by service name; tests make single calls fail.
+    """
+    clients = {
+        name: MagicMock()
+        for name in ["ce", "cloudwatch", "ec2", "rds", "lambda", "elbv2", "eks", "s3",
+                     "cloudfront", "cloudtrail"]
+    }
+    for name in ["ec2", "rds", "lambda", "elbv2"]:
+        clients[name].get_paginator.return_value.paginate.return_value = []
+    clients["eks"].list_clusters.return_value = {"clusters": []}
+    clients["s3"].list_buckets.return_value = {"Buckets": []}
+    clients["cloudfront"].list_distributions.return_value = {}
+    clients["cloudtrail"].lookup_events.return_value = {"Events": []}
+    ce = clients["ce"]
+    ce.get_cost_and_usage.side_effect = _cost_and_usage
+    ce.get_rightsizing_recommendation.return_value = {}
+    ce.get_reservation_utilization.return_value = {}
+    ce.get_savings_plans_utilization.return_value = {}
+    ce.get_reservation_purchase_recommendation.return_value = {}
+    ce.get_savings_plans_purchase_recommendation.return_value = {}
+
+    monkeypatch.setattr(cli, "load_config", lambda path=None: Config())
+    monkeypatch.setattr(cli, "_utc_today", lambda: TODAY)
+    with patch("boto3.client", side_effect=lambda name, **_: clients[name]):
+        yield clients
+
+
+def invoke(*args: str, env: dict | None = None):
+    return CliRunner().invoke(cli.main, list(args), env=env)
+
+
+class TestDataGaps:
+    def test_recommendations_json_lists_failed_sources(self, cloud):
+        cloud["rds"].get_paginator.side_effect = client_error(NO_ACCESS)
+        cloud["ce"].get_savings_plans_utilization.side_effect = client_error(NO_ACCESS)
+
+        result = invoke("recommendations", "--output", "json")
+
+        assert result.exit_code == 0, result.output
+        gaps = json.loads(result.output)["data_gaps"]
+        assert len(gaps) == 2
+        assert "rds" in gaps[0] and "Savings Plans" in gaps[1]
+        assert all(NO_ACCESS in gap for gap in gaps)
+
+    def test_recommendations_terminal_does_not_claim_all_clear(self, cloud):
+        cloud["ce"].get_savings_plans_utilization.side_effect = client_error(NO_ACCESS)
+
+        result = invoke("recommendations")
+
+        assert "Incomplete data" in result.output
+        assert NO_ACCESS in result.output
+        assert "well-optimized" not in result.output
+
+    def test_analyze_tells_the_user_and_the_model(self, cloud, monkeypatch):
+        cloud["rds"].get_paginator.side_effect = client_error(NO_ACCESS)
+        cloud["ec2"].get_paginator.side_effect = client_error("UnauthorizedOperation")
+        sent = {}
+
+        def record(system_prompt, user_prompt, model, api_key, max_tokens, data_gaps):
+            sent.update(user_prompt=user_prompt, data_gaps=data_gaps)
+
+        monkeypatch.setattr(cli, "render_analysis_json", record)
+
+        result = invoke(
+            "analyze", "--model", "test-model", "--output", "json",
+            env={"ANTHROPIC_API_KEY": "test-key"},
+        )
+
+        assert result.exit_code == 0, result.output
+        assert any("rds" in gap for gap in sent["data_gaps"])
+        assert any("EBS volumes" in gap for gap in sent["data_gaps"])
+        assert all(gap in sent["user_prompt"] for gap in sent["data_gaps"])
+
+    def test_correlate_json_lists_failed_lookups(self, cloud):
+        cloud["cloudtrail"].lookup_events.side_effect = client_error(NO_ACCESS)
+
+        result = invoke("correlate", "--mode", "wow", "--output", "json")
+
+        assert result.exit_code == 0, result.output
+        gaps = json.loads(result.output)["data_gaps"]
+        assert len(gaps) == 1
+        assert EC2 in gaps[0] and NO_ACCESS in gaps[0]
 
 
 class TestBuildServiceCosts:

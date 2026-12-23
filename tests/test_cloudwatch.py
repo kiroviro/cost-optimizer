@@ -10,6 +10,7 @@ from aws_cost_optimizer.collectors.cloudwatch import (
     parse_window,
 )
 from aws_cost_optimizer.models import MetricSummary
+from tests.helpers import client_error
 
 
 # ---------------------------------------------------------------------------
@@ -289,3 +290,22 @@ class TestGetMetrics:
         invocations = next(s for s in per_res if s.metric_name == "Invocations")
         assert invocations.resource_id == "my-function"
         assert invocations.avg == pytest.approx(100.0)
+
+    def test_failed_service_is_recorded_and_the_rest_still_collected(
+        self, mock_clients: dict
+    ) -> None:
+        mock_clients["rds"].get_paginator.side_effect = client_error("AccessDeniedException")
+        mock_clients["lambda"].get_paginator.return_value = _make_paginator([{
+            "Functions": [{"FunctionName": "my-function"}]
+        }])
+        mock_clients["cloudwatch"].get_metric_data.return_value = _metric_response([
+            _metric_result("q0m0", [100.0]),
+        ])
+
+        collector = CloudWatchCollector()
+        collected = collector.get_metrics(["rds", "lambda"], "7d")
+
+        assert {metric.service for metric in collected} == {"Lambda"}
+        assert len(collector.warnings) == 1
+        assert "rds" in collector.warnings[0]
+        assert "AccessDeniedException" in collector.warnings[0]

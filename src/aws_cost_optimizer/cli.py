@@ -21,8 +21,16 @@ from aws_cost_optimizer.collectors.cloudwatch import SUPPORTED_SERVICES, CloudWa
 from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
 from aws_cost_optimizer.collectors.recommendations import RecommendationsCollector
 from aws_cost_optimizer.collectors.tags import TagsCollector
-from aws_cost_optimizer.config import load_config
-from aws_cost_optimizer.models import SEVERITY_RANK, CostTrend, Severity, ServiceCost, SeverityThresholds
+from aws_cost_optimizer.config import Config, load_config
+from aws_cost_optimizer.models import (
+    SEVERITY_RANK,
+    CostTrend,
+    MetricSummary,
+    Recommendation,
+    ServiceCost,
+    Severity,
+    SeverityThresholds,
+)
 from aws_cost_optimizer.reporters.llm import render_analysis_json, stream_analysis
 from aws_cost_optimizer.reporters.terminal import (
     render_alerts,
@@ -257,11 +265,49 @@ def metrics(
 
     effective_window = window or cfg.metric_window
 
-    collector = CloudWatchCollector()
-    summaries = collector.get_metrics(effective_services, effective_window)
-    classify_metrics(summaries, cfg.metric_thresholds)
+    data_gaps: list[str] = []
+    summaries = _gather_metrics(effective_services, effective_window, cfg, data_gaps)
 
-    render_metrics(summaries, effective_window, effective_services, output, breakdown)
+    render_metrics(summaries, effective_window, effective_services, output, breakdown, data_gaps)
+
+
+def _gather_metrics(
+    services: list[str], window: str, cfg: Config, data_gaps: list[str]
+) -> list[MetricSummary]:
+    """Fetch and classify CloudWatch metrics. Services that fail go to `data_gaps`."""
+    collector = CloudWatchCollector()
+    metrics = collector.get_metrics(services, window)
+    classify_metrics(metrics, cfg.metric_thresholds)
+    data_gaps.extend(collector.warnings)
+    return metrics
+
+
+def _gather_recommendations(
+    metrics: list[MetricSummary],
+    service_costs: dict[str, float],
+    start: date,
+    end: date,
+    cfg: Config,
+    data_gaps: list[str],
+) -> list[Recommendation]:
+    """Fetch the recommendation inputs and run the heuristics.
+
+    Shared by `recommendations` and `analyze`. Sources that fail go to `data_gaps`.
+    """
+    collector = RecommendationsCollector()
+    recs = analyze_recommendations(
+        metrics=metrics,
+        service_costs=service_costs,
+        unattached_volumes=collector.get_unattached_volumes(),
+        rightsizing=collector.get_rightsizing_recommendations(),
+        thresholds=cfg.recommendation_thresholds,
+        ri_utilization=collector.get_ri_utilization(start.isoformat(), end.isoformat()),
+        sp_utilization=collector.get_sp_utilization(start.isoformat(), end.isoformat()),
+        ri_purchase_recs=collector.get_ri_purchase_recommendations(),
+        sp_purchase_recs=collector.get_sp_purchase_recommendations(),
+    )
+    data_gaps.extend(collector.warnings)
+    return recs
 
 
 def _build_service_costs(raw_costs: list[ServiceCost]) -> dict[str, float]:
@@ -321,8 +367,9 @@ def recommendations(
     identify idle resources, rightsizing candidates, and infrastructure waste.
     Results are sorted by estimated monthly savings (highest first).
 
-    If CloudWatch metrics are unavailable, metric-based checks are skipped but
-    EBS unattached volume detection and EC2 rightsizing still run.
+    A source that cannot be read (CloudWatch for one service, rightsizing,
+    Savings Plans, ...) is listed under "Incomplete data"; the other checks
+    still run.
     """
     cfg = load_config(config_path)
     today = _utc_today()
@@ -339,41 +386,16 @@ def recommendations(
     raw_costs = cost_collector.get_service_costs(cost_start, cost_end)
     service_costs = _build_service_costs(raw_costs)
 
-    # Fetch CloudWatch metrics (optional — EBS/rightsizing checks run regardless).
-    metrics: list = []
-    metrics_available = True
-    try:
-        cw_collector = CloudWatchCollector()
-        metrics = cw_collector.get_metrics(effective_services, effective_window)
-        classify_metrics(metrics, cfg.metric_thresholds)
-    except Exception:
-        metrics_available = False
-
-    # Fetch recommendations-specific data.
-    rec_collector = RecommendationsCollector()
-    unattached_volumes = rec_collector.get_unattached_volumes()
-    rightsizing = rec_collector.get_rightsizing_recommendations()
-    ri_utilization = rec_collector.get_ri_utilization(cost_start.isoformat(), cost_end.isoformat())
-    sp_utilization = rec_collector.get_sp_utilization(cost_start.isoformat(), cost_end.isoformat())
-    ri_purchase_recs = rec_collector.get_ri_purchase_recommendations()
-    sp_purchase_recs = rec_collector.get_sp_purchase_recommendations()
-
-    recs = analyze_recommendations(
-        metrics=metrics,
-        service_costs=service_costs,
-        unattached_volumes=unattached_volumes,
-        rightsizing=rightsizing,
-        thresholds=cfg.recommendation_thresholds,
-        ri_utilization=ri_utilization,
-        sp_utilization=sp_utilization,
-        ri_purchase_recs=ri_purchase_recs,
-        sp_purchase_recs=sp_purchase_recs,
-    )
+    data_gaps: list[str] = []
+    metrics = _gather_metrics(effective_services, effective_window, cfg, data_gaps)
+    # Metric-based checks count as skipped only when CloudWatch gave nothing at all.
+    metrics_available = bool(metrics) or not data_gaps
+    recs = _gather_recommendations(metrics, service_costs, cost_start, cost_end, cfg, data_gaps)
 
     min_sev = Severity(min_severity)
     filtered = [r for r in recs if SEVERITY_RANK[r.severity] >= SEVERITY_RANK[min_sev]]
 
-    render_recommendations(filtered, output, metrics_available)
+    render_recommendations(filtered, output, metrics_available, data_gaps)
 
 
 @main.command()
@@ -491,7 +513,7 @@ def correlate(
         )
 
     correlated = correlate_changes(filtered, events_by_service, ct_start, ct_end)
-    render_correlate(correlated, mode, min_severity, output)
+    render_correlate(correlated, mode, min_severity, output, ct_collector.warnings)
 
 
 @main.command()
@@ -571,45 +593,14 @@ def analyze(
     forecast = forecast_month_end(daily_costs, today)
     currency = daily_costs[0].currency if daily_costs else "USD"
 
-    # ── CloudWatch metrics (optional) ─────────────────────────────────────────
-    summaries: list = []
-    try:
-        cw_collector = CloudWatchCollector()
-        raw_summaries = cw_collector.get_metrics(SUPPORTED_SERVICES, effective_window)
-        classify_metrics(raw_summaries, cfg.metric_thresholds)
-        summaries = raw_summaries  # only assign after full classification succeeds
-    except Exception:
-        pass
-
-    # ── Recommendations ───────────────────────────────────────────────────────
-    service_costs = _build_service_costs(services_current)
-
-    recs: list = []
-    try:
-        rec_collector = RecommendationsCollector()
-        unattached = rec_collector.get_unattached_volumes()
-        rightsizing = rec_collector.get_rightsizing_recommendations()
-        ri_utilization = rec_collector.get_ri_utilization(
-            current_start.isoformat(), end.isoformat()
-        )
-        sp_utilization = rec_collector.get_sp_utilization(
-            current_start.isoformat(), end.isoformat()
-        )
-        ri_purchase_recs = rec_collector.get_ri_purchase_recommendations()
-        sp_purchase_recs = rec_collector.get_sp_purchase_recommendations()
-        recs = analyze_recommendations(
-            metrics=summaries,
-            service_costs=service_costs,
-            unattached_volumes=unattached,
-            rightsizing=rightsizing,
-            thresholds=cfg.recommendation_thresholds,
-            ri_utilization=ri_utilization,
-            sp_utilization=sp_utilization,
-            ri_purchase_recs=ri_purchase_recs,
-            sp_purchase_recs=sp_purchase_recs,
-        )
-    except Exception:
-        pass
+    # ── CloudWatch metrics and recommendations ────────────────────────────────
+    # A source that fails is named in `data_gaps`, shown to the user and passed
+    # to the model: a missing section must not read as "nothing to report".
+    data_gaps: list[str] = []
+    summaries = _gather_metrics(SUPPORTED_SERVICES, effective_window, cfg, data_gaps)
+    recs = _gather_recommendations(
+        summaries, _build_service_costs(services_current), current_start, end, cfg, data_gaps
+    )
 
     # ── Build prompt and call LLM ─────────────────────────────────────────────
     system_prompt, user_prompt = build_prompt(
@@ -621,9 +612,8 @@ def analyze(
         currency=currency,
         lookback_days=effective_days,
         window=effective_window,
+        data_gaps=data_gaps,
     )
 
-    if output == "json":
-        render_analysis_json(system_prompt, user_prompt, effective_model, api_key, effective_max_tokens)
-    else:
-        stream_analysis(system_prompt, user_prompt, effective_model, api_key, effective_max_tokens)
+    render = render_analysis_json if output == "json" else stream_analysis
+    render(system_prompt, user_prompt, effective_model, api_key, effective_max_tokens, data_gaps)

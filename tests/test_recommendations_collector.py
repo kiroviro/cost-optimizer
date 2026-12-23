@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from aws_cost_optimizer.collectors.recommendations import RecommendationsCollector
+from tests.helpers import client_error
 
 EC2 = "Amazon Elastic Compute Cloud - Compute"
 RDS = "Amazon Relational Database Service"
@@ -68,3 +69,40 @@ class TestRiPurchaseRecommendations:
         asked = [c[1]["Service"] for c in ce.get_reservation_purchase_recommendation.call_args_list]
         assert EC2 in asked and RDS in asked
         assert "Amazon EC2" not in asked and "Amazon RDS" not in asked
+
+
+# (collector method, arguments, boto3 client method it calls)
+CE_SOURCES = [
+    ("get_rightsizing_recommendations", (), "get_rightsizing_recommendation"),
+    ("get_ri_utilization", ("2026-02-01", "2026-03-01"), "get_reservation_utilization"),
+    ("get_sp_utilization", ("2026-02-01", "2026-03-01"), "get_savings_plans_utilization"),
+    ("get_ri_purchase_recommendations", (), "get_reservation_purchase_recommendation"),
+    ("get_sp_purchase_recommendations", (), "get_savings_plans_purchase_recommendation"),
+]
+
+
+class TestFailedSources:
+    @pytest.mark.parametrize(("method", "args", "api_call"), CE_SOURCES)
+    def test_failed_source_is_recorded_not_raised(self, ce, method, args, api_call):
+        getattr(ce, api_call).side_effect = client_error("AccessDeniedException")
+        collector = RecommendationsCollector()
+
+        assert getattr(collector, method)(*args) == []
+        assert collector.warnings
+        assert all("AccessDeniedException" in line for line in collector.warnings)
+
+    @pytest.mark.parametrize(("method", "args", "api_call"), CE_SOURCES)
+    def test_account_without_such_data_is_not_a_failure(self, ce, method, args, api_call):
+        getattr(ce, api_call).side_effect = client_error("DataUnavailableException")
+        collector = RecommendationsCollector()
+
+        assert getattr(collector, method)(*args) == []
+        assert collector.warnings == []
+
+    def test_failed_volume_listing_is_recorded(self, ce):
+        collector = RecommendationsCollector()
+        collector._ec2.get_paginator.side_effect = client_error("UnauthorizedOperation")
+
+        assert collector.get_unattached_volumes() == []
+        assert len(collector.warnings) == 1
+        assert "UnauthorizedOperation" in collector.warnings[0]

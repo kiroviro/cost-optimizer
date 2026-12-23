@@ -10,9 +10,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 from tenacity import retry
 
-from aws_cost_optimizer.collectors.retry import RETRY
+from aws_cost_optimizer.collectors.retry import RETRY, error_label
 from aws_cost_optimizer.models import MetricSummary
 
 # Window string → (lookback_days, period_seconds)
@@ -120,13 +121,16 @@ class CloudWatchCollector:
         self._eks = boto3.client("eks", region_name=region)
         self._s3 = boto3.client("s3", region_name=region)
         self._cloudfront = boto3.client("cloudfront", region_name=region)
+        # One line per service that could not be read.
+        self.warnings: list[str] = []
 
-    @retry(**RETRY)
     def get_metrics(self, services: list[str], window: str = "7d") -> list[MetricSummary]:
         """Fetch per-resource and fleet-aggregate metrics for the given services.
 
         Returns a flat list of MetricSummary objects — one per resource+metric,
         plus one fleet-level aggregate per service+metric (resource_id=None).
+        A service that fails (access denied, throttling after retries) is
+        recorded in `self.warnings`; the other services are still returned.
         """
         start, end, period = parse_window(window)
         summaries: list[MetricSummary] = []
@@ -135,17 +139,30 @@ class CloudWatchCollector:
             key = service.lower()
             if key not in _METRICS:
                 continue
-            resources = self._list_resources(key)
-            if not resources:
+            try:
+                per_resource = self._service_metrics(key, start, end, period)
+            except (ClientError, BotoCoreError) as error:
+                self.warnings.append(
+                    f"CloudWatch metrics for {key} unavailable ({error_label(error)})"
+                )
                 continue
-            metric_defs = _METRICS[key]
-            # S3 only publishes daily metrics; force daily period regardless of window.
-            eff_period = 86400 if key == "s3" else period
-            per_resource = self._fetch_service_metrics(resources, metric_defs, start, end, eff_period)
             summaries.extend(per_resource)
             summaries.extend(_aggregate_fleet(per_resource))
 
         return summaries
+
+    @retry(**RETRY)
+    def _service_metrics(
+        self, key: str, start: datetime, end: datetime, period: int
+    ) -> list[MetricSummary]:
+        """Per-resource metrics of one service; empty when it has no resources."""
+        resources = self._list_resources(key)
+        if not resources:
+            return []
+        # S3 only publishes daily metrics; force daily period regardless of window.
+        if key == "s3":
+            period = 86400
+        return self._fetch_service_metrics(resources, _METRICS[key], start, end, period)
 
     # ── Resource discovery ──────────────────────────────────────────────────
 
