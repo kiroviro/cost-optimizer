@@ -7,7 +7,8 @@ orchestrates all checks and returns results sorted by estimated savings
 descending.
 
 Savings estimates use real data only:
-  - Per-resource: service total cost ÷ resource count (rough proxy)
+  - Per-resource: the service's own spend ÷ resource count (rough proxy, an
+    upper bound). No spend figure for the service → savings unknown (0.0).
   - Unattached EBS: volume size × published on-demand rate
   - EC2 rightsizing: CE Rightsizing API value when available
 """
@@ -80,6 +81,20 @@ def analyze_recommendations(
     recs.extend(_check_sp_purchase_opportunity(sp_purchase_recs or [], thresholds))
 
     return sorted(recs, key=lambda r: -r.estimated_savings)
+
+
+def total_estimated_savings(
+    recommendations: list[Recommendation], total_spend: float | None
+) -> float:
+    """Sum of the estimates, never more than the account's spend for the period.
+
+    The estimates are upper bounds and can overlap (an idle instance and a
+    Savings Plan for the same instance), so their plain sum can exceed the bill.
+    """
+    total = sum(r.estimated_savings for r in recommendations)
+    if total_spend is None:
+        return total
+    return min(total, total_spend)
 
 
 # ── Per-resource metric checks ────────────────────────────────────────────────
@@ -317,12 +332,10 @@ def _check_metrics(
     found: list[Recommendation] = []
     for service, check in _METRIC_CHECKS:
         resources = by_service.get(service, [])
-        service_cost = service_costs.get(service, 0.0)
-        if service == "EBS" and "EBS" not in service_costs:
-            # EBS is billed under EC2; fall back to EC2 cost if no dedicated EBS entry.
-            service_cost = service_costs.get("EC2", 0.0)
-        # Rough proxy: the service's spend split evenly over its resources.
-        share = _per_resource_savings(service_cost, len(resources))
+        # Rough proxy: the service's own spend split evenly over its resources.
+        # A service without a cost entry gets 0, shown as "savings unknown";
+        # it never borrows another service's spend.
+        share = _per_resource_savings(service_costs.get(service, 0.0), len(resources))
         for resource in resources:
             finding = check(resource, thresholds)
             if finding is None:

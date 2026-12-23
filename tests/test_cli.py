@@ -204,11 +204,28 @@ class TestBuildServiceCosts:
         ],
     )
     def test_maps_cost_explorer_service_name(self, ce_name, key):
-        costs = cli._build_service_costs([make_service(ce_name, 300.0)])
-        assert costs[key] == 300.0
+        costs = cli._build_service_costs([make_service(ce_name, 300.0)], {})
+        assert costs == {key: 300.0}
 
     def test_unknown_service_is_ignored(self):
-        assert "EC2" not in cli._build_service_costs([make_service("Amazon EC2", 300.0)])
+        assert cli._build_service_costs([make_service("Amazon EC2", 300.0)], {}) == {}
+
+    @pytest.mark.parametrize("ce_name", [EC2, "Amazon Virtual Private Cloud"])
+    def test_volumes_and_nat_gateways_do_not_borrow_another_pool(self, ce_name):
+        costs = cli._build_service_costs([make_service(ce_name, 300.0)], {})
+        assert "EBS" not in costs and "NAT Gateway" not in costs
+
+    def test_volume_and_nat_spend_come_from_ec2_other_usage_types(self):
+        usage = {
+            "EUC1-EBS:VolumeUsage.gp3": 40.0,
+            "EBS:VolumeP-IOPS.piops": 5.0,
+            "EBS:SnapshotUsage": 9.0,  # snapshots are not volumes
+            "USE1-NatGateway-Hours": 30.0,
+            "NatGateway-Bytes": 2.0,
+            "DataTransfer-Out-Bytes": 7.0,
+        }
+        costs = cli._build_service_costs([], usage)
+        assert costs == {"EBS": 45.0, "NAT Gateway": 32.0}
 
 
 class TestUtcToday:

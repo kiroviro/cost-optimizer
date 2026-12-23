@@ -161,6 +161,26 @@ class TestGetServiceCosts:
         assert kwargs["GroupBy"] == [{"Type": "DIMENSION", "Key": "SERVICE"}]
 
 
+class TestGetUsageTypeCosts:
+    def test_asks_for_one_service_by_usage_type_and_sums_the_periods(self, mock_client):
+        mock_client.get_cost_and_usage.side_effect = [
+            _service_response("2026-01-30", "2026-02-01", [("EBS:VolumeUsage.gp3", 4.0)], "t"),
+            _service_response(
+                "2026-02-01", "2026-03-01",
+                [("EBS:VolumeUsage.gp3", 36.0), ("NatGateway-Hours", 30.0)],
+            ),
+        ]
+
+        usage = CostExplorerCollector().get_usage_type_costs(
+            date(2026, 1, 30), date(2026, 3, 1), "EC2 - Other"
+        )
+
+        assert usage == {"EBS:VolumeUsage.gp3": 40.0, "NatGateway-Hours": 30.0}
+        request = mock_client.get_cost_and_usage.call_args_list[0][1]
+        assert request["Filter"] == {"Dimensions": {"Key": "SERVICE", "Values": ["EC2 - Other"]}}
+        assert request["GroupBy"] == [{"Type": "DIMENSION", "Key": "USAGE_TYPE"}]
+
+
 class TestDateRange:
     """`today` is still running, so every window ends at yesterday (end is exclusive)."""
 

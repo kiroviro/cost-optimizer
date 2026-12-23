@@ -1,7 +1,10 @@
 """Unit tests for the recommendations analyzer — no AWS calls required."""
 import pytest
 
-from aws_cost_optimizer.analyzers.recommendations import analyze_recommendations
+from aws_cost_optimizer.analyzers.recommendations import (
+    analyze_recommendations,
+    total_estimated_savings,
+)
 from aws_cost_optimizer.models import MetricSummary, Recommendation, RecommendationThresholds, Severity
 
 
@@ -89,6 +92,21 @@ class TestAnalyzeRecommendations:
         found = _run(metrics=metrics, service_costs={"Lambda": 100.0})
         assert sorted(r.region for r in found) == ["eu-central-1", "us-west-2"]
         assert [r.estimated_savings for r in found] == [50.0, 50.0]
+
+    @pytest.mark.parametrize(
+        ("total_spend", "expected"),
+        [
+            (None, 900.0),    # spend unknown: plain sum
+            (5000.0, 900.0),  # sum below the bill: unchanged
+            (700.0, 700.0),   # overlapping estimates: never more than the bill
+        ],
+    )
+    def test_total_savings_never_exceed_total_spend(self, total_spend, expected) -> None:
+        found = [
+            Recommendation("i-001", "EC2", "idle_ec2", "Idle", "", savings, Severity.HIGH)
+            for savings in (600.0, 300.0)
+        ]
+        assert total_estimated_savings(found, total_spend) == pytest.approx(expected)
 
     def test_unattached_volume_keeps_its_region(self) -> None:
         found = _run(volumes=[{"VolumeId": "vol-1", "Size": 10, "Region": "eu-central-1"}])
@@ -422,6 +440,18 @@ class TestCheckLowThroughputEbs:
         metrics = [_metric("EBS", "vol-001", "VolumeThroughputPercentage", avg=3.0)]
         recs = _run(metrics=metrics, service_costs={"EC2": 200.0})
         assert any(r.heuristic == "low_throughput_ebs" for r in recs)
+
+    @pytest.mark.parametrize(
+        ("service_costs", "expected"),
+        [
+            ({"EC2": 200.0}, 0.0),  # instance spend is not volume spend: savings unknown
+            ({"EC2": 200.0, "EBS": 30.0}, 30.0),
+        ],
+    )
+    def test_savings_come_from_volume_spend_only(self, service_costs, expected) -> None:
+        metrics = [_metric("EBS", "vol-001", "VolumeThroughputPercentage", avg=3.0)]
+        found = _run(metrics=metrics, service_costs=service_costs)
+        assert [r.estimated_savings for r in found] == [expected]
 
     def test_skips_adequate_throughput(self) -> None:
         metrics = [_metric("EBS", "vol-001", "VolumeThroughputPercentage", avg=50.0)]

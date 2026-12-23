@@ -43,6 +43,16 @@ class TestRecommendationRegions:
         assert document["regions"] == REGIONS
         assert document["recommendations"][0]["region"] == "eu-central-1"
 
+    def test_total_is_capped_at_total_spend(self):
+        found = [_recommendation(savings=600.0), _recommendation(savings=300.0)]
+
+        text = _printed(render_recommendations, found, "terminal", total_spend=700.0)
+        assert "$700.00" in text and "$900.00" not in text
+        assert "capped" in text
+
+        document = json.loads(_printed(render_recommendations, found, "json", total_spend=700.0))
+        assert document["estimated_savings_total"] == 700.0
+
     @pytest.mark.parametrize("region", [None, "eu-central-1"])
     def test_terminal_renders_with_or_without_a_region(self, region):
         text = _printed(render_recommendations, [_recommendation(region=region)], "terminal")

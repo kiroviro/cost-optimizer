@@ -43,6 +43,29 @@ class CostExplorerCollector:
         return results
 
     @retry(**RETRY)
+    def get_usage_type_costs(self, start: date, end: date, service: str) -> dict[str, float]:
+        """Spend of one service by usage type, summed over the range (end is exclusive).
+
+        Tells apart what Cost Explorer bundles in one service, such as EBS
+        volumes and NAT gateways inside "EC2 - Other".
+        """
+        usage: dict[str, float] = {}
+        base_kwargs = {
+            "TimePeriod": {"Start": start.isoformat(), "End": end.isoformat()},
+            "Granularity": "MONTHLY",
+            "Metrics": ["UnblendedCost"],
+            "Filter": {"Dimensions": {"Key": "SERVICE", "Values": [service]}},
+            "GroupBy": [{"Type": "DIMENSION", "Key": "USAGE_TYPE"}],
+        }
+        for response in self._paginate(base_kwargs):
+            for item in response["ResultsByTime"]:
+                for group in item.get("Groups", []):
+                    usage_type = group["Keys"][0]
+                    cost = float(group["Metrics"]["UnblendedCost"]["Amount"])
+                    usage[usage_type] = usage.get(usage_type, 0.0) + cost
+        return usage
+
+    @retry(**RETRY)
     def get_service_costs(
         self, start: date, end: date, granularity: str = "MONTHLY"
     ) -> list[ServiceCost]:

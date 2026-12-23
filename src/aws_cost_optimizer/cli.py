@@ -56,8 +56,16 @@ _CE_SERVICE_TO_KEY: dict[str, str] = {
     "Amazon Elastic Container Service for Kubernetes": "EKS",
     "Amazon Elastic Kubernetes Service": "EKS",
     "Amazon Simple Storage Service": "S3",
-    "Amazon Virtual Private Cloud": "NAT Gateway",
     "Amazon CloudFront": "CloudFront",
+}
+
+# "EC2 - Other" bundles EBS, NAT gateways, data transfer and Elastic IPs. Its
+# usage types tell them apart; a region prefix such as "EUC1-" may precede them
+# (EUC1-EBS:VolumeUsage.gp3, USE1-NatGateway-Hours, NatGateway-Bytes).
+_EC2_OTHER = "EC2 - Other"
+_EC2_OTHER_USAGE_TO_KEY: dict[str, str] = {
+    "EBS:Volume": "EBS",
+    "NatGateway": "NAT Gateway",
 }
 
 
@@ -345,15 +353,25 @@ def _gather_recommendations(
     return recs
 
 
-def _build_service_costs(raw_costs: list[ServiceCost]) -> dict[str, float]:
-    """Aggregate CE service costs into a dict keyed by CloudWatch display name."""
+def _build_service_costs(
+    raw_costs: list[ServiceCost], ec2_other_usage: dict[str, float]
+) -> dict[str, float]:
+    """Aggregate CE costs into spend pools keyed by CloudWatch display name.
+
+    The pools do not overlap: every dollar belongs to at most one of them, so
+    the per-resource savings estimates of all pools together stay within the
+    bill. EBS volumes and NAT gateways get their own pools from the usage
+    types of "EC2 - Other" instead of borrowing the EC2 instance spend.
+    """
     costs: dict[str, float] = {}
     for sc in raw_costs:
         key = _CE_SERVICE_TO_KEY.get(sc.service)
         if key:
             costs[key] = costs.get(key, 0.0) + sc.cost
-    # EBS is billed under EC2; share the same cost pool.
-    costs["EBS"] = costs.get("EC2", 0.0)
+    for usage_type, cost in ec2_other_usage.items():
+        for marker, key in _EC2_OTHER_USAGE_TO_KEY.items():
+            if marker in usage_type:
+                costs[key] = costs.get(key, 0.0) + cost
     return costs
 
 
@@ -421,7 +439,10 @@ def recommendations(
     cost_end = today
     cost_start = today - timedelta(days=30)
     raw_costs = cost_collector.get_service_costs(cost_start, cost_end)
-    service_costs = _build_service_costs(raw_costs)
+    service_costs = _build_service_costs(
+        raw_costs, cost_collector.get_usage_type_costs(cost_start, cost_end, _EC2_OTHER)
+    )
+    total_spend = sum(sc.cost for sc in raw_costs)
 
     scanned = _resolve_regions(regions, cfg)
     data_gaps: list[str] = []
@@ -435,7 +456,9 @@ def recommendations(
     min_sev = Severity(min_severity)
     filtered = [r for r in recs if SEVERITY_RANK[r.severity] >= SEVERITY_RANK[min_sev]]
 
-    render_recommendations(filtered, output, metrics_available, data_gaps, scanned)
+    render_recommendations(
+        filtered, output, metrics_available, data_gaps, scanned, total_spend
+    )
 
 
 @main.command()
@@ -649,9 +672,11 @@ def analyze(
     scanned = _resolve_regions(regions, cfg)
     data_gaps: list[str] = []
     summaries = _gather_metrics(scanned, SUPPORTED_SERVICES, effective_window, cfg, data_gaps)
+    service_costs = _build_service_costs(
+        services_current, cost_collector.get_usage_type_costs(current_start, end, _EC2_OTHER)
+    )
     recs = _gather_recommendations(
-        scanned, summaries, _build_service_costs(services_current), current_start, end, cfg,
-        data_gaps,
+        scanned, summaries, service_costs, current_start, end, cfg, data_gaps
     )
 
     # ── Build prompt and call LLM ─────────────────────────────────────────────

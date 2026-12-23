@@ -6,6 +6,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from aws_cost_optimizer.analyzers.recommendations import total_estimated_savings
 from aws_cost_optimizer.models import (
     METRIC_STATUS_RANK,
     SEVERITY_RANK,
@@ -456,12 +457,17 @@ def render_recommendations(
     metrics_available: bool = True,
     data_gaps: list[str] | None = None,
     regions: list[str] | None = None,
+    total_spend: float | None = None,
 ) -> None:
+    """Render recommendations. `total_spend` caps the summed savings estimate."""
+    total = total_estimated_savings(recommendations, total_spend)
     if output_format == "json":
-        _render_recommendations_json(recommendations, metrics_available, data_gaps, regions)
+        _render_recommendations_json(
+            recommendations, metrics_available, data_gaps, regions, total
+        )
         return
     _render_regions(regions)
-    _render_recommendations_terminal(recommendations, metrics_available, bool(data_gaps))
+    _render_recommendations_terminal(recommendations, metrics_available, bool(data_gaps), total)
     render_data_gaps(data_gaps)
 
 
@@ -469,6 +475,7 @@ def _render_recommendations_terminal(
     recommendations: list[Recommendation],
     metrics_available: bool,
     incomplete: bool = False,
+    total: float = 0.0,
 ) -> None:
     if not metrics_available:
         console.print(
@@ -513,7 +520,8 @@ def _render_recommendations_terminal(
         )
         return
 
-    total = sum(r.estimated_savings for r in recommendations)
+    # The estimates overlap; `total` is already capped at the account's spend.
+    capped = total < sum(r.estimated_savings for r in recommendations)
     high_count = sum(1 for r in recommendations if r.severity == Severity.HIGH)
     med_count = sum(1 for r in recommendations if r.severity == Severity.MEDIUM)
 
@@ -526,7 +534,8 @@ def _render_recommendations_terminal(
 
     console.print(
         f"{sev_prefix}[bold]{len(recommendations)} recommendation(s)[/bold] "
-        f"with up to [bold green]{_fmt_cost(total)}[/bold green]/month in potential savings.\n"
+        f"with up to [bold green]{_fmt_cost(total)}[/bold green]/month in potential savings"
+        f"{' (capped at total spend: the estimates overlap)' if capped else ''}.\n"
     )
 
     for rec in recommendations:
@@ -540,6 +549,7 @@ def _render_recommendations_json(
     metrics_available: bool,
     data_gaps: list[str] | None = None,
     regions: list[str] | None = None,
+    total: float = 0.0,
 ) -> None:
     def _to_dict(r: Recommendation) -> dict:
         return {
@@ -558,6 +568,7 @@ def _render_recommendations_json(
         "schema_version": 1,
         "regions": regions or [],
         "metrics_available": metrics_available,
+        "estimated_savings_total": total,
         "recommendations": [_to_dict(r) for r in recommendations],
         "data_gaps": data_gaps or [],
     }, indent=2))

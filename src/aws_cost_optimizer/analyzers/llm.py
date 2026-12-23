@@ -119,7 +119,10 @@ def _fmt_metrics(fleet: list[MetricSummary], window: str) -> str:
 
 
 def _fmt_recommendations(recs: list[Recommendation]) -> str:
-    lines = ["## RECOMMENDATIONS (sorted by estimated monthly savings)"]
+    lines = [
+        "## RECOMMENDATIONS (sorted by estimated monthly savings)",
+        "The estimates are upper bounds and can overlap: do not add them up.",
+    ]
     for r in recs:
         savings_str = f"~${r.estimated_savings:,.2f}/mo" if r.estimated_savings > 0 else "savings unknown"
         where = f" ({r.region})" if r.region else ""
