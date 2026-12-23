@@ -1,5 +1,4 @@
 import json
-from datetime import date
 
 from rich.console import Console
 from rich.panel import Panel

@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timezone
 
 import boto3
 from botocore.exceptions import ClientError
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import stop_after_attempt, wait_exponential
 
 from aws_cost_optimizer.models import ChangeEvent
 

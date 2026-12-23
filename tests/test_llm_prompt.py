@@ -1,5 +1,4 @@
 """Unit tests for the LLM prompt builder — no API calls required."""
-import pytest
 
 from aws_cost_optimizer.analyzers.llm import (
     _fmt_anomalies,

@@ -1,5 +1,4 @@
 """Unit tests for config loader."""
-import pytest
 
 from aws_cost_optimizer.config import Config, load_config
 from aws_cost_optimizer.models import SeverityThresholds

@@ -2,7 +2,6 @@
 import pytest
 
 from aws_cost_optimizer.analyzers.tags import analyze_tag_coverage
-from aws_cost_optimizer.models import ServiceTagGap, TagCoverage
 
 
 # ---------------------------------------------------------------------------

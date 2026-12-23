@@ -1,11 +1,9 @@
 """Unit tests for the correlate analyzer — no AWS calls required."""
 from datetime import date, datetime, timezone
 
-import pytest
 
 from aws_cost_optimizer.analyzers.correlate import correlate_changes
 from aws_cost_optimizer.models import (
-    SEVERITY_RANK,
     ChangeEvent,
     CorrelatedAnomaly,
     CostTrend,

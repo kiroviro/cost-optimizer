@@ -162,7 +162,6 @@ class TestGetServiceCosts:
 
 class TestDateRange:
     def test_date_range_produces_exact_lookback_days(self):
-        from datetime import timedelta
 
         from aws_cost_optimizer.cli import _date_range
 

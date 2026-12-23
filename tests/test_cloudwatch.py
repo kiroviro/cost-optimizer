@@ -9,7 +9,7 @@ from aws_cost_optimizer.collectors.cloudwatch import (
     _aggregate_fleet,
     parse_window,
 )
-from aws_cost_optimizer.models import MetricSummary, MetricStatus
+from aws_cost_optimizer.models import MetricSummary
 
 
 # ---------------------------------------------------------------------------

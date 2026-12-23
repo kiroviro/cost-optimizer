@@ -1,5 +1,4 @@
 """Unit tests for the metrics analyzer — no AWS calls required."""
-import pytest
 
 from aws_cost_optimizer.analyzers.metrics import classify_metrics
 from aws_cost_optimizer.models import MetricStatus, MetricSummary, MetricThresholds
