@@ -3,13 +3,9 @@ from __future__ import annotations
 
 import boto3
 from botocore.exceptions import ClientError
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry
 
-_RETRY = dict(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=1, max=10),
-    reraise=True,
-)
+from aws_cost_optimizer.collectors.retry import RETRY
 
 
 class TagsCollector:
@@ -17,7 +13,7 @@ class TagsCollector:
         # Cost Explorer is a global service; always use us-east-1.
         self._ce = boto3.client("ce", region_name="us-east-1")
 
-    @retry(**_RETRY)
+    @retry(**RETRY)
     def get_untagged_costs(
         self,
         tag_keys: list[str],

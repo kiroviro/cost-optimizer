@@ -10,15 +10,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import boto3
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry
 
+from aws_cost_optimizer.collectors.retry import RETRY
 from aws_cost_optimizer.models import MetricSummary
-
-_RETRY = dict(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=1, max=10),
-    reraise=True,
-)
 
 # Window string → (lookback_days, period_seconds)
 _WINDOWS: dict[str, tuple[int, int]] = {
@@ -126,7 +121,7 @@ class CloudWatchCollector:
         self._s3 = boto3.client("s3", region_name=region)
         self._cloudfront = boto3.client("cloudfront", region_name=region)
 
-    @retry(**_RETRY)
+    @retry(**RETRY)
     def get_metrics(self, services: list[str], window: str = "7d") -> list[MetricSummary]:
         """Fetch per-resource and fleet-aggregate metrics for the given services.
 

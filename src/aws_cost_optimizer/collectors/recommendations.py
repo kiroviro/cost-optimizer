@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import boto3
 from botocore.exceptions import ClientError
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry
 
+from aws_cost_optimizer.collectors.retry import RETRY
 from aws_cost_optimizer.models import RI_SERVICE_DISPLAY
 
 # Services asked for RI purchase recommendations.
@@ -26,12 +27,6 @@ _SP_TYPES = ["COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP"]
 # CE error codes that mean "feature unavailable" — degrade gracefully.
 _DEGRADED_CODES = {"AccessDeniedException", "OptInRequired", "ResourceNotFoundException"}
 
-_RETRY = dict(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=1, max=10),
-    reraise=True,
-)
-
 
 class RecommendationsCollector:
     def __init__(self, region: str = "us-east-1"):
@@ -39,7 +34,7 @@ class RecommendationsCollector:
         # Cost Explorer is a global service; always use us-east-1.
         self._ce = boto3.client("ce", region_name="us-east-1")
 
-    @retry(**_RETRY)
+    @retry(**RETRY)
     def get_unattached_volumes(self) -> list[dict]:
         """Return EBS volumes not attached to any instance (state=available)."""
         volumes: list[dict] = []

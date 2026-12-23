@@ -2,16 +2,10 @@ from collections.abc import Iterator
 from datetime import date
 
 import boto3
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry
 
+from aws_cost_optimizer.collectors.retry import RETRY
 from aws_cost_optimizer.models import DailyCost, ServiceCost
-
-_RETRY = dict(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=1, max=10),
-    reraise=True,
-)
-
 
 class CostExplorerCollector:
     def __init__(self, excluded_services: list[str] | None = None):
@@ -31,7 +25,7 @@ class CostExplorerCollector:
             if not next_token:
                 break
 
-    @retry(**_RETRY)
+    @retry(**RETRY)
     def get_daily_costs(self, start: date, end: date) -> list[DailyCost]:
         """Fetch total daily spend for the given date range (end is exclusive)."""
         results: list[DailyCost] = []
@@ -48,7 +42,7 @@ class CostExplorerCollector:
                 results.append(DailyCost(date=period_start, total_cost=cost, currency=currency))
         return results
 
-    @retry(**_RETRY)
+    @retry(**RETRY)
     def get_service_costs(
         self, start: date, end: date, granularity: str = "MONTHLY"
     ) -> list[ServiceCost]:

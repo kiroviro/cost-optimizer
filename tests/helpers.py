@@ -1,6 +1,8 @@
 """Shared test helpers."""
 from datetime import date
 
+from botocore.exceptions import ClientError
+
 from aws_cost_optimizer.models import ServiceCost
 
 
@@ -17,3 +19,7 @@ def make_service(
         cost=cost,
         currency="USD",
     )
+
+
+def client_error(code: str, operation: str = "Operation") -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": f"{code} raised by test"}}, operation)
