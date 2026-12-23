@@ -555,6 +555,7 @@ def correlate(
     correlated = correlate_changes(filtered, events_by_service, ct_start, ct_end)
     render_correlate(correlated, mode, min_severity, output, data_gaps, scanned)
 
+
 @main.command()
 @click.option(
     "--model",

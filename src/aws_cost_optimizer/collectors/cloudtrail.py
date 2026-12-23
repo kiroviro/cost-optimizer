@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timezone
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from tenacity import retry, wait_exponential
 
 from aws_cost_optimizer.collectors.regions import DEFAULT_REGION
@@ -189,7 +189,7 @@ class CloudTrailCollector:
                 if not next_token:
                     break
 
-        except ClientError as error:
+        except (ClientError, BotoCoreError) as error:
             self.warnings.append(
                 f"CloudTrail lookup for {ce_service} in {self._region} failed "
                 f"({error_label(error)}): "
