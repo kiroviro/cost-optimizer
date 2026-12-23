@@ -33,12 +33,16 @@ from aws_cost_optimizer.reporters.terminal import (
     render_tags,
 )
 
-# Maps CE API service names to the display names used by CloudWatchCollector.
+# Maps CE API service names (the SERVICE dimension values that GetCostAndUsage
+# returns) to the display names used by CloudWatchCollector.
+# EKS is listed under both its legacy and its current name: the AWS API
+# reference does not state which one the SERVICE dimension carries.
 _CE_SERVICE_TO_KEY: dict[str, str] = {
-    "Amazon EC2": "EC2",
+    "Amazon Elastic Compute Cloud - Compute": "EC2",
     "Amazon Relational Database Service": "RDS",
     "AWS Lambda": "Lambda",
     "Amazon Elastic Load Balancing": "ALB",
+    "Amazon Elastic Container Service for Kubernetes": "EKS",
     "Amazon Elastic Kubernetes Service": "EKS",
     "Amazon Simple Storage Service": "S3",
     "Amazon Virtual Private Cloud": "NAT Gateway",

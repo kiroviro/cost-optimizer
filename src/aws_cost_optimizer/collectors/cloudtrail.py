@@ -18,8 +18,18 @@ _RETRY = dict(
 # Maps CE service name → (CloudTrail event source, known cost-affecting event names).
 # Only events that can plausibly increase spend are included; deletes/terminates
 # are omitted because they reduce cost rather than explain a spike.
+_EKS_EVENTS = (
+    "eks.amazonaws.com",
+    [
+        "CreateCluster",
+        "CreateNodegroup",
+        "UpdateNodegroupConfig",
+        "UpdateClusterConfig",
+    ],
+)
+
 _SERVICE_TO_CT: dict[str, tuple[str, list[str]]] = {
-    "Amazon EC2": (
+    "Amazon Elastic Compute Cloud - Compute": (
         "ec2.amazonaws.com",
         [
             "RunInstances",
@@ -53,15 +63,16 @@ _SERVICE_TO_CT: dict[str, tuple[str, list[str]]] = {
             "PublishVersion20150331",
         ],
     ),
-    "Amazon Elastic Kubernetes Service": (
-        "eks.amazonaws.com",
+    # NAT gateways are billed under "EC2 - Other" in Cost Explorer.
+    "EC2 - Other": (
+        "ec2.amazonaws.com",
         [
-            "CreateCluster",
-            "CreateNodegroup",
-            "UpdateNodegroupConfig",
-            "UpdateClusterConfig",
+            "CreateNatGateway",
         ],
     ),
+    # EKS under both its legacy and its current Cost Explorer name.
+    "Amazon Elastic Container Service for Kubernetes": _EKS_EVENTS,
+    "Amazon Elastic Kubernetes Service": _EKS_EVENTS,
     "Amazon Simple Storage Service": (
         "s3.amazonaws.com",
         [
@@ -93,7 +104,6 @@ _SERVICE_TO_CT: dict[str, tuple[str, list[str]]] = {
     "Amazon Virtual Private Cloud": (
         "ec2.amazonaws.com",
         [
-            "CreateNatGateway",
             "CreateVpcEndpoint",
             "CreateTransitGateway",
         ],
