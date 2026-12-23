@@ -487,7 +487,7 @@ def tags(days: int | None, config_path: str | None, output: str) -> None:
         cfg.required_tags, current_start.isoformat(), end.isoformat()
     )
     coverages = analyze_tag_coverage(raw)
-    render_tags(coverages, output)
+    render_tags(coverages, output, collector.warnings)
 
 
 @main.command()

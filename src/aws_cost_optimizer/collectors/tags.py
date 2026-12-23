@@ -5,15 +5,28 @@ import boto3
 from botocore.exceptions import ClientError
 from tenacity import retry
 
-from aws_cost_optimizer.collectors.retry import RETRY
+from aws_cost_optimizer.collectors.retry import RETRY, error_label
 
 
 class TagsCollector:
     def __init__(self) -> None:
         # Cost Explorer is a global service; always use us-east-1.
         self._ce = boto3.client("ce", region_name="us-east-1")
+        # One line per tag key that could not be read.
+        self.warnings: list[str] = []
 
     @retry(**RETRY)
+    def _costs_by_service_and_tag(self, tag_key: str, start: str, end: str) -> dict:
+        return self._ce.get_cost_and_usage(
+            TimePeriod={"Start": start, "End": end},
+            Granularity="MONTHLY",
+            GroupBy=[
+                {"Type": "DIMENSION", "Key": "SERVICE"},
+                {"Type": "TAG", "Key": tag_key},
+            ],
+            Metrics=["UnblendedCost"],
+        )
+
     def get_untagged_costs(
         self,
         tag_keys: list[str],
@@ -45,17 +58,13 @@ class TagsCollector:
         results: list[dict] = []
         for tag_key in tag_keys:
             try:
-                resp = self._ce.get_cost_and_usage(
-                    TimePeriod={"Start": start, "End": end},
-                    Granularity="MONTHLY",
-                    GroupBy=[
-                        {"Type": "DIMENSION", "Key": "SERVICE"},
-                        {"Type": "TAG", "Key": tag_key},
-                    ],
-                    Metrics=["UnblendedCost"],
+                resp = self._costs_by_service_and_tag(tag_key, start, end)
+            except ClientError as error:
+                # A tag key the account can't query (e.g. tag not activated) is
+                # left out of the result and named in the warnings.
+                self.warnings.append(
+                    f"Tag coverage for '{tag_key}' unavailable ({error_label(error)})"
                 )
-            except ClientError:
-                # Skip tag keys the account can't query (e.g. tag not activated).
                 continue
 
             groups: list[dict] = []

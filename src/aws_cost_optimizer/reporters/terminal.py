@@ -610,11 +610,16 @@ def _render_metrics_json(
 # Tag coverage
 # ---------------------------------------------------------------------------
 
-def render_tags(coverages: list[TagCoverage], output_format: str = "terminal") -> None:
+def render_tags(
+    coverages: list[TagCoverage],
+    output_format: str = "terminal",
+    data_gaps: list[str] | None = None,
+) -> None:
     if output_format == "json":
-        _render_tags_json(coverages)
+        _render_tags_json(coverages, data_gaps)
         return
     _render_tags_terminal(coverages)
+    render_data_gaps(data_gaps)
 
 
 def _fmt_untagged_pct(pct: float) -> Text:
@@ -669,7 +674,7 @@ def _render_tags_terminal(coverages: list[TagCoverage]) -> None:
         ))
 
 
-def _render_tags_json(coverages: list[TagCoverage]) -> None:
+def _render_tags_json(coverages: list[TagCoverage], data_gaps: list[str] | None = None) -> None:
     def _gap_to_dict(g: ServiceTagGap) -> dict:
         return {
             "service": g.service,
@@ -690,6 +695,7 @@ def _render_tags_json(coverages: list[TagCoverage]) -> None:
             }
             for c in coverages
         ],
+        "data_gaps": data_gaps or [],
     }, indent=2))
 
 

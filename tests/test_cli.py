@@ -187,6 +187,26 @@ class TestDataGaps:
         assert any("EBS volumes" in gap for gap in sent["data_gaps"])
         assert all(gap in sent["user_prompt"] for gap in sent["data_gaps"])
 
+    def test_tags_json_names_the_tag_key_that_could_not_be_read(self, cloud, monkeypatch):
+        monkeypatch.setattr(
+            cli, "load_config", lambda path=None: Config(required_tags=["Team", "Owner"])
+        )
+
+        def refuse_owner(**request):
+            if {"Type": "TAG", "Key": "Owner"} in request["GroupBy"]:
+                raise client_error(NO_ACCESS)
+            return _cost_and_usage(**request)
+
+        cloud["ce"].get_cost_and_usage.side_effect = refuse_owner
+
+        result = invoke("tags", "--output", "json")
+
+        assert result.exit_code == 0, result.output
+        document = json.loads(result.output)
+        assert [coverage["tag_key"] for coverage in document["tag_coverage"]] == ["Team"]
+        assert len(document["data_gaps"]) == 1
+        assert "Owner" in document["data_gaps"][0] and NO_ACCESS in document["data_gaps"][0]
+
     def test_correlate_json_lists_failed_lookups(self, cloud):
         cloud["cloudtrail"].lookup_events.side_effect = client_error(NO_ACCESS)
 
