@@ -132,6 +132,19 @@ class RecommendationThresholds:
     high_savings: float = 500.0          # $500+/month → HIGH
 
 
+# Cost Explorer service name → display name, for every service the Reserved
+# Instance checks cover. The keys are the names the CE reservation APIs accept.
+RI_SERVICE_DISPLAY: dict[str, str] = {
+    "Amazon Elastic Compute Cloud - Compute": "EC2",
+    "Amazon Relational Database Service": "RDS",
+    "Amazon Redshift": "Redshift",
+    "Amazon ElastiCache": "ElastiCache",
+    "Amazon OpenSearch Service": "OpenSearch",
+    "Amazon MemoryDB": "MemoryDB",
+    "Amazon DynamoDB": "DynamoDB",
+}
+
+
 @dataclass
 class Recommendation:
     """A single cost optimization recommendation for a specific resource."""

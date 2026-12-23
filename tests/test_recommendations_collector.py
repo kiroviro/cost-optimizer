@@ -1,0 +1,70 @@
+"""Unit tests for RecommendationsCollector — boto3 clients are mocked, no AWS calls."""
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from aws_cost_optimizer.collectors.recommendations import RecommendationsCollector
+
+EC2 = "Amazon Elastic Compute Cloud - Compute"
+RDS = "Amazon Relational Database Service"
+
+
+@pytest.fixture
+def ce():
+    """The mocked Cost Explorer client (the EC2 client is a separate mock)."""
+    clients = {"ce": MagicMock(), "ec2": MagicMock()}
+    with patch("boto3.client", side_effect=lambda name, **_: clients[name]):
+        yield clients["ce"]
+
+
+def _utilization(pct: str, unrealized: str, hours: str) -> dict:
+    return {
+        "Total": {
+            "UtilizationPercentage": pct,
+            "UnrealizedSavings": unrealized,
+            "PurchasedHours": hours,
+        },
+        "UtilizationsByTime": [],
+    }
+
+
+class TestRiUtilization:
+    def test_queries_each_service_by_filter_not_group_by(self, ce):
+        ce.get_reservation_utilization.return_value = _utilization("0", "0", "0")
+
+        RecommendationsCollector().get_ri_utilization("2026-02-01", "2026-03-01")
+
+        calls = [c[1] for c in ce.get_reservation_utilization.call_args_list]
+        assert all("GroupBy" not in kwargs for kwargs in calls)
+        services = [kwargs["Filter"]["Dimensions"]["Values"] for kwargs in calls]
+        assert [EC2] in services and [RDS] in services
+        assert all(kwargs["Filter"]["Dimensions"]["Key"] == "SERVICE" for kwargs in calls)
+
+    def test_returns_totals_only_for_services_with_reservations(self, ce):
+        def respond(**kwargs):
+            service = kwargs["Filter"]["Dimensions"]["Values"][0]
+            if service == RDS:
+                return _utilization("62.5", "140.0", "720")
+            return _utilization("0", "0", "0")
+
+        ce.get_reservation_utilization.side_effect = respond
+
+        result = RecommendationsCollector().get_ri_utilization("2026-02-01", "2026-03-01")
+
+        assert result == [{
+            "service": RDS,
+            "utilization_pct": 62.5,
+            "unrealized_savings": 140.0,
+            "purchased_hours": 720.0,
+        }]
+
+
+class TestRiPurchaseRecommendations:
+    def test_uses_cost_explorer_service_names(self, ce):
+        ce.get_reservation_purchase_recommendation.return_value = {"Recommendations": []}
+
+        RecommendationsCollector().get_ri_purchase_recommendations()
+
+        asked = [c[1]["Service"] for c in ce.get_reservation_purchase_recommendation.call_args_list]
+        assert EC2 in asked and RDS in asked
+        assert "Amazon EC2" not in asked and "Amazon RDS" not in asked

@@ -12,16 +12,13 @@ import boto3
 from botocore.exceptions import ClientError
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-# Services supported by GetReservationPurchaseRecommendation.
-_RI_SERVICES = [
-    "Amazon EC2",
-    "Amazon RDS",
-    "Amazon Redshift",
-    "Amazon ElastiCache",
-    "Amazon OpenSearch Service",
-    "Amazon DynamoDB",
-    "Amazon MemoryDB for Redis",
-]
+from aws_cost_optimizer.models import RI_SERVICE_DISPLAY
+
+# Services asked for RI purchase recommendations.
+_RI_SERVICES = list(RI_SERVICE_DISPLAY)
+
+# GetReservationUtilization reports one service per call and has no DynamoDB data.
+_RI_UTILIZATION_SERVICES = [s for s in _RI_SERVICES if s != "Amazon DynamoDB"]
 
 # Savings Plans types supported by GetSavingsPlansPurchaseRecommendation.
 _SP_TYPES = ["COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP"]
@@ -87,37 +84,40 @@ class RecommendationsCollector:
     def get_ri_utilization(self, start: str, end: str) -> list[dict]:
         """Return RI utilization per service for the given date range (YYYY-MM-DD).
 
-        Each dict has: service, utilization_pct, unrealized_savings, purchased_hours.
-        Returns an empty list when no RIs exist or access is denied.
-        """
-        try:
-            resp = self._ce.get_reservation_utilization(
-                TimePeriod={"Start": start, "End": end},
-                GroupBy=[{"Type": "DIMENSION", "Key": "SERVICE"}],
-            )
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
-                return []
-            raise
+        The API cannot group by service, so each service is queried on its own
+        with a SERVICE filter and the period total is read.
 
+        Each dict has: service, utilization_pct, unrealized_savings, purchased_hours.
+        Services without reservations are omitted. Returns an empty list when
+        access is denied.
+        """
         results: list[dict] = []
-        for period in resp.get("UtilizationsByTime", []):
-            for group in period.get("Groups", []):
-                util = group.get("Utilization", {})
-                service = group.get("Attributes", {}).get("SERVICE", "")
-                try:
-                    utilization_pct = float(util.get("UtilizationPercentage") or 0)
-                    unrealized_savings = float(util.get("UnrealizedSavings") or 0)
-                    purchased_hours = float(util.get("PurchasedHours") or 0)
-                except (TypeError, ValueError):
+        for service in _RI_UTILIZATION_SERVICES:
+            try:
+                resp = self._ce.get_reservation_utilization(
+                    TimePeriod={"Start": start, "End": end},
+                    Granularity="MONTHLY",
+                    Filter={"Dimensions": {"Key": "SERVICE", "Values": [service]}},
+                )
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in _DEGRADED_CODES:
                     continue
-                if purchased_hours > 0:
-                    results.append({
-                        "service": service,
-                        "utilization_pct": utilization_pct,
-                        "unrealized_savings": unrealized_savings,
-                        "purchased_hours": purchased_hours,
-                    })
+                raise
+
+            util = resp.get("Total", {})
+            try:
+                utilization_pct = float(util.get("UtilizationPercentage") or 0)
+                unrealized_savings = float(util.get("UnrealizedSavings") or 0)
+                purchased_hours = float(util.get("PurchasedHours") or 0)
+            except (TypeError, ValueError):
+                continue
+            if purchased_hours > 0:
+                results.append({
+                    "service": service,
+                    "utilization_pct": utilization_pct,
+                    "unrealized_savings": unrealized_savings,
+                    "purchased_hours": purchased_hours,
+                })
         return results
 
     def get_sp_utilization(self, start: str, end: str) -> list[dict]:

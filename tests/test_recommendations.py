@@ -547,7 +547,7 @@ class TestClassifyRecommendationSeverity:
 # ---------------------------------------------------------------------------
 
 class TestCheckUnderutilizedRIs:
-    def _ri(self, service: str = "Amazon EC2", util_pct: float = 70.0,
+    def _ri(self, service: str = "Amazon Elastic Compute Cloud - Compute", util_pct: float = 70.0,
             unrealized: float = 200.0, purchased_hours: float = 1000.0) -> dict:
         return {
             "service": service,
@@ -575,7 +575,7 @@ class TestCheckUnderutilizedRIs:
         assert found[0].estimated_savings == pytest.approx(300.0)
 
     def test_display_name_mapped(self) -> None:
-        recs = _run(ri_utilization=[self._ri(service="Amazon RDS", util_pct=60.0)])
+        recs = _run(ri_utilization=[self._ri(service="Amazon Relational Database Service", util_pct=60.0)])
         found = [r for r in recs if r.heuristic == "underutilized_ri"]
         assert found[0].service == "RDS"
         assert "RDS" in found[0].title
@@ -587,8 +587,8 @@ class TestCheckUnderutilizedRIs:
 
     def test_multiple_services_flagged_independently(self) -> None:
         ris = [
-            self._ri(service="Amazon EC2", util_pct=70.0),
-            self._ri(service="Amazon RDS", util_pct=75.0),
+            self._ri(service="Amazon Elastic Compute Cloud - Compute", util_pct=70.0),
+            self._ri(service="Amazon Relational Database Service", util_pct=75.0),
         ]
         recs = _run(ri_utilization=ris)
         found = [r for r in recs if r.heuristic == "underutilized_ri"]
@@ -644,7 +644,7 @@ class TestCheckUnderutilizedSPs:
 # ---------------------------------------------------------------------------
 
 class TestCheckRIPurchaseOpportunity:
-    def _ri_rec(self, service: str = "Amazon EC2", savings: float = 500.0,
+    def _ri_rec(self, service: str = "Amazon Elastic Compute Cloud - Compute", savings: float = 500.0,
                 count: int = 3) -> dict:
         return {
             "service": service,
@@ -666,7 +666,7 @@ class TestCheckRIPurchaseOpportunity:
         assert found[0].estimated_savings == pytest.approx(750.0)
 
     def test_display_name_in_title(self) -> None:
-        recs = _run(ri_purchase_recs=[self._ri_rec(service="Amazon RDS", savings=300.0)])
+        recs = _run(ri_purchase_recs=[self._ri_rec(service="Amazon Relational Database Service", savings=300.0)])
         found = [r for r in recs if r.heuristic == "ri_purchase_opportunity"]
         assert "RDS" in found[0].title
 
@@ -677,8 +677,8 @@ class TestCheckRIPurchaseOpportunity:
 
     def test_multiple_services(self) -> None:
         recs = _run(ri_purchase_recs=[
-            self._ri_rec(service="Amazon EC2", savings=600.0),
-            self._ri_rec(service="Amazon RDS", savings=200.0),
+            self._ri_rec(service="Amazon Elastic Compute Cloud - Compute", savings=600.0),
+            self._ri_rec(service="Amazon Relational Database Service", savings=200.0),
         ])
         found = [r for r in recs if r.heuristic == "ri_purchase_opportunity"]
         assert len(found) == 2

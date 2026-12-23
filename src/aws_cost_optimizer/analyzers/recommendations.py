@@ -12,6 +12,7 @@ Savings estimates use real data only:
 from __future__ import annotations
 
 from aws_cost_optimizer.models import (
+    RI_SERVICE_DISPLAY,
     MetricSummary,
     Recommendation,
     RecommendationThresholds,
@@ -30,17 +31,6 @@ _EBS_COST_PER_GIB: dict[str, float] = {
 }
 
 _BYTES_PER_GIB = 1024 ** 3
-
-# CE service name → display name (used by RI/SP check functions).
-_RI_SERVICE_DISPLAY: dict[str, str] = {
-    "Amazon EC2": "EC2",
-    "Amazon RDS": "RDS",
-    "Amazon Redshift": "Redshift",
-    "Amazon ElastiCache": "ElastiCache",
-    "Amazon OpenSearch Service": "OpenSearch",
-    "Amazon DynamoDB": "DynamoDB",
-    "Amazon MemoryDB for Redis": "MemoryDB",
-}
 
 _SP_TYPE_DISPLAY: dict[str, str] = {
     "COMPUTE_SP": "Compute Savings Plan",
@@ -531,7 +521,7 @@ def _check_underutilized_ris(
         if util_pct >= thresholds.ri_utilization_threshold_pct:
             continue
         service = ri.get("service", "")
-        display = _RI_SERVICE_DISPLAY.get(service, service)
+        display = RI_SERVICE_DISPLAY.get(service, service)
         unrealized = ri.get("unrealized_savings", 0.0)
         recs.append(Recommendation(
             resource_id=f"ri:{service}",
@@ -589,7 +579,7 @@ def _check_ri_purchase_opportunity(
         if savings <= 0:
             continue
         service = rec.get("service", "")
-        display = _RI_SERVICE_DISPLAY.get(service, service)
+        display = RI_SERVICE_DISPLAY.get(service, service)
         count = rec.get("recommendation_count", 0)
         recs.append(Recommendation(
             resource_id=f"ri-opportunity:{service}",
