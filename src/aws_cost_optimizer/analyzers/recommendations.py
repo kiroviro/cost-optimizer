@@ -9,7 +9,8 @@ descending.
 Savings estimates use real data only:
   - Per-resource: the service's own spend ÷ resource count (rough proxy, an
     upper bound). No spend figure for the service → savings unknown (0.0).
-  - Unattached EBS: volume size × published on-demand rate
+  - Unattached EBS: volume size × list price (us-east-1 by default,
+    `volume_prices` in config.yaml for another region)
   - EC2 rightsizing: CE Rightsizing API value when available
 """
 from __future__ import annotations
@@ -17,23 +18,13 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from aws_cost_optimizer.models import (
+    DEFAULT_VOLUME_PRICES,
     RI_SERVICE_DISPLAY,
     MetricSummary,
     Recommendation,
     RecommendationThresholds,
     classify_recommendation_severity,
 )
-
-# Published AWS EBS on-demand rates ($/GiB/month, us-east-1, as of 2025).
-_EBS_COST_PER_GIB: dict[str, float] = {
-    "gp2": 0.10,
-    "gp3": 0.08,
-    "io1": 0.125,
-    "io2": 0.138,
-    "st1": 0.045,
-    "sc1": 0.025,
-    "standard": 0.05,
-}
 
 _BYTES_PER_GIB = 1024 ** 3
 
@@ -54,6 +45,7 @@ def analyze_recommendations(
     sp_utilization: list[dict] | None = None,
     ri_purchase_recs: list[dict] | None = None,
     sp_purchase_recs: list[dict] | None = None,
+    volume_prices: dict[str, float] | None = None,
 ) -> list[Recommendation]:
     """Run all heuristics and return recommendations sorted by estimated savings (descending).
 
@@ -69,12 +61,16 @@ def analyze_recommendations(
         sp_utilization: Account-level SP utilization dicts from get_sp_utilization().
         ri_purchase_recs: RI purchase recommendation dicts from get_ri_purchase_recommendations().
         sp_purchase_recs: SP purchase recommendation dicts from get_sp_purchase_recommendations().
+        volume_prices: EBS list prices in $ per GiB-month by volume type;
+                       uses DEFAULT_VOLUME_PRICES (us-east-1) if None.
     """
     thresholds = thresholds or RecommendationThresholds()
 
     recs: list[Recommendation] = []
     recs.extend(_check_metrics(metrics, service_costs, rightsizing, thresholds))
-    recs.extend(_check_unattached_ebs(unattached_volumes, thresholds))
+    recs.extend(
+        _check_unattached_ebs(unattached_volumes, thresholds, volume_prices or DEFAULT_VOLUME_PRICES)
+    )
     recs.extend(_check_underutilized_ris(ri_utilization or [], thresholds))
     recs.extend(_check_underutilized_sps(sp_utilization or [], thresholds))
     recs.extend(_check_ri_purchase_opportunity(ri_purchase_recs or [], thresholds))
@@ -362,6 +358,7 @@ def _check_metrics(
 def _check_unattached_ebs(
     volumes: list[dict],
     thresholds: RecommendationThresholds,
+    volume_prices: dict[str, float],
 ) -> list[Recommendation]:
     found: list[Recommendation] = []
     for volume in volumes:
@@ -371,7 +368,7 @@ def _check_unattached_ebs(
         size_gib = volume.get("Size", 0)
         volume_type = volume.get("VolumeType", "gp2")
         name = next((t["Value"] for t in volume.get("Tags", []) if t["Key"] == "Name"), None)
-        savings = round(size_gib * _EBS_COST_PER_GIB.get(volume_type, 0.10), 2)
+        savings = round(size_gib * volume_prices.get(volume_type, 0.10), 2)
         found.append(Recommendation(
             resource_id=volume_id,
             resource_name=name,

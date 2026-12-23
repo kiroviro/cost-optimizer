@@ -82,3 +82,10 @@ class TestLoadConfig:
         config_file.write_text("regions:\n  - eu-central-1\n  - us-west-2\n")
         assert load_config(config_file).regions == ["eu-central-1", "us-west-2"]
         assert Config().regions == []
+
+    def test_volume_prices_override_single_volume_types(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text("volume_prices:\n  gp3: 0.0952\n")
+        prices = load_config(config_file).volume_prices
+        assert prices["gp3"] == 0.0952
+        assert prices["gp2"] == Config().volume_prices["gp2"]

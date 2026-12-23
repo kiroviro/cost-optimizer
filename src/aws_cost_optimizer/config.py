@@ -3,7 +3,12 @@ from pathlib import Path
 
 import yaml
 
-from aws_cost_optimizer.models import MetricThresholds, RecommendationThresholds, SeverityThresholds
+from aws_cost_optimizer.models import (
+    DEFAULT_VOLUME_PRICES,
+    MetricThresholds,
+    RecommendationThresholds,
+    SeverityThresholds,
+)
 
 _ALL_METRIC_SERVICES = ["ec2", "rds", "lambda", "alb", "eks", "ebs", "s3", "natgateway", "cloudfront"]
 
@@ -25,6 +30,8 @@ class Config:
     # Regions scanned by metrics, recommendations, correlate and analyze.
     # Empty → the region of the AWS session; ["all"] → every enabled region.
     regions: list[str] = field(default_factory=list)
+    # EBS list prices in $ per GiB-month; entries override the us-east-1 defaults.
+    volume_prices: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_VOLUME_PRICES))
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -73,6 +80,7 @@ def load_config(path: str | Path | None = None) -> Config:
                 llm_model=data.get("llm", {}).get("model"),
                 llm_max_tokens=data.get("llm", {}).get("max_tokens", 2048),
                 regions=data.get("regions", []),
+                volume_prices={**DEFAULT_VOLUME_PRICES, **data.get("volume_prices", {})},
             )
 
     return Config()

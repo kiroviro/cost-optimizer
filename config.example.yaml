@@ -81,6 +81,13 @@ llm:
 
 # ── recommendations command ───────────────────────────────────────────────────
 
+# EBS list prices in $ per GiB-month, used to price unattached volumes.
+# The defaults are the us-east-1 prices; set the prices of your region here.
+# Only the volume types you list are overridden.
+# volume_prices:
+#   gp3: 0.0952
+#   gp2: 0.119
+
 # Thresholds for heuristic recommendation checks.
 recommendation_thresholds:
   # Utilization / activity thresholds

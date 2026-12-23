@@ -348,6 +348,7 @@ def _gather_recommendations(
         sp_utilization=collector.get_sp_utilization(start.isoformat(), end.isoformat()),
         ri_purchase_recs=collector.get_ri_purchase_recommendations(),
         sp_purchase_recs=collector.get_sp_purchase_recommendations(),
+        volume_prices=cfg.volume_prices,
     )
     data_gaps.extend(collector.warnings)
     return recs

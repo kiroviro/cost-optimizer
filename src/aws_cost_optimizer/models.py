@@ -133,6 +133,20 @@ class RecommendationThresholds:
     high_savings: float = 500.0          # $500+/month → HIGH
 
 
+# EBS list prices in $ per GiB-month, used to price unattached volumes. These
+# defaults are the us-east-1 prices from the AWS EBS pricing page (checked
+# December 2026). Prices differ by region: override them with `volume_prices`
+# in config.yaml.
+DEFAULT_VOLUME_PRICES: dict[str, float] = {
+    "gp2": 0.10,
+    "gp3": 0.08,
+    "io1": 0.125,
+    "io2": 0.125,
+    "st1": 0.045,
+    "sc1": 0.015,
+    "standard": 0.05,
+}
+
 # Cost Explorer service name → display name, for every service the Reserved
 # Instance checks cover. The keys are the names the CE reservation APIs accept.
 RI_SERVICE_DISPLAY: dict[str, str] = {

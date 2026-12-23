@@ -400,6 +400,22 @@ class TestCheckUnattachedEbs:
         # io1 = $0.125/GiB × 100 = $12.50
         assert ebs[0].estimated_savings == pytest.approx(12.5)
 
+    @pytest.mark.parametrize(
+        ("volume_type", "prices", "expected"),
+        [
+            ("io2", None, 12.5),             # default list price $0.125
+            ("sc1", None, 1.5),              # default list price $0.015
+            ("gp3", {"gp3": 0.0952}, 9.52),  # the user's regional price wins
+        ],
+    )
+    def test_volume_is_priced_from_the_price_table(self, volume_type, prices, expected) -> None:
+        volume = {"VolumeId": "vol-001", "VolumeType": volume_type, "Size": 100}
+        found = analyze_recommendations(
+            metrics=[], service_costs={}, unattached_volumes=[volume], rightsizing=[],
+            volume_prices=prices,
+        )
+        assert found[0].estimated_savings == pytest.approx(expected)
+
     def test_name_tag_used_as_resource_name(self) -> None:
         volumes = [{
             "VolumeId": "vol-001",
