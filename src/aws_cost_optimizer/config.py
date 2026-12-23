@@ -10,7 +10,17 @@ from aws_cost_optimizer.models import (
     SeverityThresholds,
 )
 
-_ALL_METRIC_SERVICES = ["ec2", "rds", "lambda", "alb", "eks", "ebs", "s3", "natgateway", "cloudfront"]
+# Top-level YAML keys copied as they are to the Config field of the same name.
+_PLAIN_KEYS = (
+    "lookback_days",
+    "top_n_services",
+    "excluded_services",
+    "baseline_window_weeks",
+    "metric_window",
+    "metrics_services",
+    "required_tags",
+    "regions",
+)
 
 
 @dataclass
@@ -34,6 +44,13 @@ class Config:
     volume_prices: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_VOLUME_PRICES))
 
 
+def _known_fields(thresholds_class, data: dict, section: str):
+    """Build a thresholds dataclass from one YAML section, ignoring unknown keys."""
+    names = {f.name for f in fields(thresholds_class)}
+    chosen = data.get(section, {})
+    return thresholds_class(**{k: v for k, v in chosen.items() if k in names})
+
+
 def load_config(path: str | Path | None = None) -> Config:
     """Load config from YAML file, falling back to defaults if not found."""
     candidates = [path] if path else []
@@ -48,38 +65,22 @@ def load_config(path: str | Path | None = None) -> Config:
             with p.open() as f:
                 data = yaml.safe_load(f) or {}
 
-            valid_threshold_keys = {f.name for f in fields(SeverityThresholds)}
-            thresholds_data = data.get("severity_thresholds", {})
-            thresholds = SeverityThresholds(
-                **{k: v for k, v in thresholds_data.items() if k in valid_threshold_keys}
-            )
-
-            valid_metric_keys = {f.name for f in fields(MetricThresholds)}
-            metric_data = data.get("metric_thresholds", {})
-            metric_thresholds = MetricThresholds(
-                **{k: v for k, v in metric_data.items() if k in valid_metric_keys}
-            )
-
-            valid_rec_keys = {f.name for f in fields(RecommendationThresholds)}
-            rec_data = data.get("recommendation_thresholds", {})
-            recommendation_thresholds = RecommendationThresholds(
-                **{k: v for k, v in rec_data.items() if k in valid_rec_keys}
-            )
+            # Only keys present in the file are passed on: every default lives
+            # in the Config dataclass and nowhere else.
+            values = {key: data[key] for key in _PLAIN_KEYS if key in data}
+            model_settings = data.get("llm", {})
+            if "model" in model_settings:
+                values["llm_model"] = model_settings["model"]
+            if "max_tokens" in model_settings:
+                values["llm_max_tokens"] = model_settings["max_tokens"]
 
             return Config(
-                lookback_days=data.get("lookback_days", 30),
-                top_n_services=data.get("top_n_services", 10),
-                excluded_services=data.get("excluded_services", []),
-                baseline_window_weeks=data.get("baseline_window_weeks", 4),
-                severity_thresholds=thresholds,
-                metric_window=data.get("metric_window", "7d"),
-                metrics_services=data.get("metrics_services", ["ec2", "rds", "lambda", "alb"]),
-                metric_thresholds=metric_thresholds,
-                recommendation_thresholds=recommendation_thresholds,
-                required_tags=data.get("required_tags", []),
-                llm_model=data.get("llm", {}).get("model"),
-                llm_max_tokens=data.get("llm", {}).get("max_tokens", 2048),
-                regions=data.get("regions", []),
+                **values,
+                severity_thresholds=_known_fields(SeverityThresholds, data, "severity_thresholds"),
+                metric_thresholds=_known_fields(MetricThresholds, data, "metric_thresholds"),
+                recommendation_thresholds=_known_fields(
+                    RecommendationThresholds, data, "recommendation_thresholds"
+                ),
                 volume_prices={**DEFAULT_VOLUME_PRICES, **data.get("volume_prices", {})},
             )
 

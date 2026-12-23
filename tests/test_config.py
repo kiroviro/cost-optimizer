@@ -1,4 +1,5 @@
 """Unit tests for config loader."""
+from dataclasses import replace
 
 from aws_cost_optimizer.config import Config, load_config
 from aws_cost_optimizer.models import SeverityThresholds
@@ -50,6 +51,12 @@ class TestLoadConfig:
         assert cfg.severity_thresholds.medium_pct == 10.0
         assert cfg.severity_thresholds.high_pct == SeverityThresholds().high_pct
         assert cfg.severity_thresholds.medium_dollars == SeverityThresholds().medium_dollars
+
+    def test_file_changes_only_the_keys_it_sets(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text("top_n_services: 3\nllm:\n  model: test-model\n")
+        expected = replace(Config(), top_n_services=3, llm_model="test-model")
+        assert load_config(config_file) == expected
 
     def test_empty_yaml_returns_defaults(self, tmp_path):
         config_file = tmp_path / "config.yaml"
