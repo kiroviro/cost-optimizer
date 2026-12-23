@@ -357,10 +357,10 @@ export ANTHROPIC_API_KEY=sk-ant-...
 ### Run the analysis
 
 ```bash
-aws-cost-optimizer analyze --model claude-haiku-4-5-20251001
+aws-cost-optimizer analyze --model claude-haiku-5-5
 ```
 
-`haiku` is faster and cheaper for routine checks. Use `claude-sonnet-4-6` for more detailed
+`haiku` is faster and cheaper for routine checks. Use `claude-sonnet-5-6` for more detailed
 analysis.
 
 **What you will see:**
@@ -374,7 +374,7 @@ Streaming markdown output with sections:
 **Machine-readable output:**
 
 ```bash
-aws-cost-optimizer analyze --model claude-haiku-4-5-20251001 --output json | jq '.analysis' -r
+aws-cost-optimizer analyze --model claude-haiku-5-5 --output json | jq '.analysis' -r
 ```
 
 ---

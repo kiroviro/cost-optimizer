@@ -126,6 +126,9 @@ def _date_range(today: date, lookback: int) -> tuple[date, date, date]:
     return current_start, end, prior_start
 
 
+# Model IDs change with every release: link to the list instead of copying it.
+_MODELS_URL = "https://platform.claude.com/docs/en/models/overview"
+
 _region_option = click.option(
     "--region",
     "regions",
@@ -592,7 +595,7 @@ def correlate(
 @click.option(
     "--model",
     default=None,
-    help="Claude model ID (e.g. claude-sonnet-4-6). Required if llm.model is not set in config.",
+    help=f"Claude model ID. Required if llm.model is not set in config. Current IDs: {_MODELS_URL}",
 )
 @click.option("--days", default=None, type=int, help="CE lookback in days (overrides config).")
 @click.option(
@@ -640,7 +643,7 @@ def analyze(
     if not effective_model:
         raise click.UsageError(
             "No model configured. Pass --model MODEL or set 'llm:\\n  model: <model-id>' in config.yaml.\n"
-            "Available models: claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5-20251001"
+            f"Current model IDs: {_MODELS_URL}"
         )
 
     api_key = os.environ.get("ANTHROPIC_API_KEY", "")

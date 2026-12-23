@@ -136,6 +136,15 @@ class TestRegions:
         assert sorted(event["region"] for event in events) == ["eu-central-1", "us-west-2"]
 
 
+class TestAnalyzeModel:
+    def test_missing_model_points_to_the_model_list_instead_of_naming_models(self, cloud):
+        result = invoke("analyze", env={"ANTHROPIC_API_KEY": "test-key"})
+
+        assert result.exit_code != 0
+        assert "https://platform.claude.com/docs/en/models/overview" in result.output
+        assert "claude-" not in result.output  # a hard-coded list goes stale
+
+
 class TestDataGaps:
     def test_recommendations_json_lists_failed_sources(self, cloud):
         cloud["rds"].get_paginator.side_effect = client_error(NO_ACCESS)

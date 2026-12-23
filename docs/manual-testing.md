@@ -374,10 +374,10 @@ aws-cost-optimizer correlate --max-events 5 --output json
 export ANTHROPIC_API_KEY=sk-ant-...
 
 # Full analysis including EKS, storage, networking
-aws-cost-optimizer analyze --model claude-sonnet-4-6
+aws-cost-optimizer analyze --model claude-sonnet-5-6
 
 # Faster and cheaper for routine checks
-aws-cost-optimizer analyze --model claude-haiku-4-5-20251001
+aws-cost-optimizer analyze --model claude-haiku-5-5
 
 # Machine-readable output for logging
 aws-cost-optimizer analyze --output json | jq '.analysis' -r
@@ -429,7 +429,7 @@ aws-cost-optimizer metrics --service natgateway
 
 # Missing API key for analyze
 unset ANTHROPIC_API_KEY
-aws-cost-optimizer analyze --model claude-sonnet-4-6
+aws-cost-optimizer analyze --model claude-sonnet-5-6
 # Expected: UsageError about missing ANTHROPIC_API_KEY
 
 # Missing required_tags for tags command

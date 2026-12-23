@@ -59,7 +59,7 @@ aws-cost-optimizer correlate --mode wow
 
 # AI analysis of everything (requires ANTHROPIC_API_KEY)
 export ANTHROPIC_API_KEY=sk-ant-...
-aws-cost-optimizer analyze --model claude-sonnet-4-6
+aws-cost-optimizer analyze --model claude-sonnet-5-6
 ```
 
 ## Configuration
@@ -82,7 +82,7 @@ required_tags:
 
 # Required for the `analyze` command
 llm:
-  model: claude-sonnet-4-6
+  model: claude-sonnet-5-6
   max_tokens: 2048
 ```
 

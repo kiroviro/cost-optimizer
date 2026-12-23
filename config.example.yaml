@@ -62,8 +62,8 @@ metric_thresholds:
 # Requires ANTHROPIC_API_KEY environment variable.
 llm:
   # Model to use. Required — the CLI refuses to run without one.
-  # Options: claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5-20251001
-  model: claude-sonnet-4-6
+  # Current model IDs: https://platform.claude.com/docs/en/models/overview
+  model: claude-sonnet-5-6
 
   # Maximum tokens for the response. Increase for very large accounts.
   max_tokens: 2048

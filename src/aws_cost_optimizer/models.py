@@ -134,9 +134,9 @@ class RecommendationThresholds:
 
 
 # EBS list prices in $ per GiB-month, used to price unattached volumes. These
-# defaults are the us-east-1 prices from the AWS EBS pricing page (checked
-# December 2026). Prices differ by region: override them with `volume_prices`
-# in config.yaml.
+# defaults are the us-east-1 prices; all but "standard" match the examples on
+# the AWS EBS pricing page as of December 2026. Prices differ by region:
+# override them with `volume_prices` in config.yaml.
 DEFAULT_VOLUME_PRICES: dict[str, float] = {
     "gp2": 0.10,
     "gp3": 0.08,
