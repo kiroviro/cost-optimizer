@@ -7,6 +7,7 @@ import boto3
 from botocore.exceptions import ClientError
 from tenacity import retry, wait_exponential
 
+from aws_cost_optimizer.collectors.regions import DEFAULT_REGION
 from aws_cost_optimizer.collectors.retry import RETRY, error_label
 from aws_cost_optimizer.models import ChangeEvent
 
@@ -110,7 +111,8 @@ _SERVICE_TO_CT: dict[str, tuple[str, list[str]]] = {
 
 
 class CloudTrailCollector:
-    def __init__(self, region: str = "us-east-1") -> None:
+    def __init__(self, region: str = DEFAULT_REGION) -> None:
+        self._region = region
         self._ct = boto3.client("cloudtrail", region_name=region)
         # One line per lookup that failed, so a partial result is never silent.
         self.warnings: list[str] = []
@@ -178,6 +180,7 @@ class CloudTrailCollector:
                         event_name=evt.get("EventName", ""),
                         username=evt.get("Username", ""),
                         resources=resources,
+                        region=self._region,
                     ))
                     if len(results) >= max_events:
                         break
@@ -188,7 +191,8 @@ class CloudTrailCollector:
 
         except ClientError as error:
             self.warnings.append(
-                f"CloudTrail lookup for {ce_service} failed ({error_label(error)}): "
+                f"CloudTrail lookup for {ce_service} in {self._region} failed "
+                f"({error_label(error)}): "
                 f"{len(results)} event(s) collected before the error"
             )
 

@@ -99,10 +99,23 @@ class TestFailedSources:
         assert getattr(collector, method)(*args) == []
         assert collector.warnings == []
 
-    def test_failed_volume_listing_is_recorded(self, ce):
-        collector = RecommendationsCollector()
-        collector._ec2.get_paginator.side_effect = client_error("UnauthorizedOperation")
+class TestUnattachedVolumes:
+    def test_reads_every_region_and_records_the_one_that_fails(self):
+        readable, refused = MagicMock(), MagicMock()
+        readable.get_paginator.return_value.paginate.return_value = [
+            {"Volumes": [{"VolumeId": "vol-1", "Size": 100}]}
+        ]
+        refused.get_paginator.side_effect = client_error("UnauthorizedOperation")
+        by_region = {"eu-central-1": readable, "us-west-2": refused}
 
-        assert collector.get_unattached_volumes() == []
+        def client(name, region_name):
+            return by_region[region_name] if name == "ec2" else MagicMock()
+
+        with patch("boto3.client", side_effect=client):
+            collector = RecommendationsCollector(["eu-central-1", "us-west-2"])
+            volumes = collector.get_unattached_volumes()
+
+        assert volumes == [{"VolumeId": "vol-1", "Size": 100, "Region": "eu-central-1"}]
         assert len(collector.warnings) == 1
+        assert "us-west-2" in collector.warnings[0]
         assert "UnauthorizedOperation" in collector.warnings[0]

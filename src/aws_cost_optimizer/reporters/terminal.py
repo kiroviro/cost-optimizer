@@ -42,6 +42,12 @@ def render_data_gaps(data_gaps: list[str] | None) -> None:
     console.print()
 
 
+def _render_regions(regions: list[str] | None) -> None:
+    """Say which regions were scanned: resources elsewhere are not in the output."""
+    if regions:
+        console.print(f"[dim]Regions scanned: {', '.join(regions)}[/dim]")
+
+
 def _fmt_cost(amount: float, currency: str = "USD") -> str:
     return f"${amount:,.2f}"
 
@@ -330,10 +336,12 @@ def render_metrics(
     output_format: str = "terminal",
     show_breakdown: bool = True,
     data_gaps: list[str] | None = None,
+    regions: list[str] | None = None,
 ) -> None:
     if output_format == "json":
-        _render_metrics_json(summaries, window, services, data_gaps)
+        _render_metrics_json(summaries, window, services, data_gaps, regions)
         return
+    _render_regions(regions)
     _render_metrics_terminal(summaries, window, services, show_breakdown, bool(data_gaps))
     render_data_gaps(data_gaps)
 
@@ -396,9 +404,11 @@ def _render_metrics_terminal(
 
     for svc, items in sorted(by_service.items()):
         # Pivot: resource_id → metric_name → MetricSummary
-        by_resource: dict[str, dict[str, MetricSummary]] = {}
+        # A resource is region + id: names repeat across regions.
+        by_resource: dict[tuple[str, str], dict[str, MetricSummary]] = {}
         for item in items:
-            by_resource.setdefault(item.resource_id, {})[item.metric_name] = item  # type: ignore[index]
+            key = (item.region or "", item.resource_id or "")
+            by_resource.setdefault(key, {})[item.metric_name] = item
         # Preserve metric column order (dict.fromkeys deduplicates while keeping insertion order).
         metrics_seen = list(dict.fromkeys(item.metric_name for item in items))
 
@@ -408,11 +418,12 @@ def _render_metrics_terminal(
             header_style="bold magenta",
         )
         breakdown_table.add_column("Resource", style="cyan", no_wrap=True)
+        breakdown_table.add_column("Region", no_wrap=True)
         for mname in metrics_seen:
             breakdown_table.add_column(mname, justify="right")
         breakdown_table.add_column("Status", justify="center")
 
-        for rid, metric_map in sorted(by_resource.items()):
+        for (region, rid), metric_map in sorted(by_resource.items()):
             # Display as "name (id)" when name differs from id
             first = next(iter(metric_map.values()))
             label = (
@@ -424,7 +435,7 @@ def _render_metrics_terminal(
                 (m.status for m in metric_map.values()),
                 key=lambda st: METRIC_STATUS_RANK[st],
             )
-            cells: list[str | Text] = [label]
+            cells: list[str | Text] = [label, region or "—"]
             for mname in metrics_seen:
                 m = metric_map.get(mname)
                 cells.append(_fmt_metric(m.avg, m.unit) if m else "—")
@@ -444,10 +455,12 @@ def render_recommendations(
     output_format: str = "terminal",
     metrics_available: bool = True,
     data_gaps: list[str] | None = None,
+    regions: list[str] | None = None,
 ) -> None:
     if output_format == "json":
-        _render_recommendations_json(recommendations, metrics_available, data_gaps)
+        _render_recommendations_json(recommendations, metrics_available, data_gaps, regions)
         return
+    _render_regions(regions)
     _render_recommendations_terminal(recommendations, metrics_available, bool(data_gaps))
     render_data_gaps(data_gaps)
 
@@ -469,6 +482,7 @@ def _render_recommendations_terminal(
     )
     table.add_column("Service", style="cyan", no_wrap=True)
     table.add_column("Resource", no_wrap=True)
+    table.add_column("Region", no_wrap=True)
     table.add_column("Finding", no_wrap=True)
     table.add_column("Est. Savings/mo", justify="right")
     table.add_column("Severity", justify="center")
@@ -482,6 +496,7 @@ def _render_recommendations_terminal(
         table.add_row(
             rec.service,
             label,
+            rec.region or "—",
             rec.title,
             _fmt_cost(rec.estimated_savings) if rec.estimated_savings > 0 else "—",
             _severity_badge(rec.severity),
@@ -524,11 +539,13 @@ def _render_recommendations_json(
     recommendations: list[Recommendation],
     metrics_available: bool,
     data_gaps: list[str] | None = None,
+    regions: list[str] | None = None,
 ) -> None:
     def _to_dict(r: Recommendation) -> dict:
         return {
             "resource_id": r.resource_id,
             "resource_name": r.resource_name,
+            "region": r.region,
             "service": r.service,
             "heuristic": r.heuristic,
             "title": r.title,
@@ -539,6 +556,7 @@ def _render_recommendations_json(
 
     print(json.dumps({
         "schema_version": 1,
+        "regions": regions or [],
         "metrics_available": metrics_available,
         "recommendations": [_to_dict(r) for r in recommendations],
         "data_gaps": data_gaps or [],
@@ -550,6 +568,7 @@ def _render_metrics_json(
     window: str,
     services: list[str],
     data_gaps: list[str] | None = None,
+    regions: list[str] | None = None,
 ) -> None:
     def _to_dict(s: MetricSummary) -> dict:
         return {
@@ -561,6 +580,7 @@ def _render_metrics_json(
             "min": s.min,
             "resource_id": s.resource_id,
             "resource_name": s.resource_name,
+            "region": s.region,
             "status": s.status.value,
         }
 
@@ -568,6 +588,7 @@ def _render_metrics_json(
         "schema_version": 1,
         "window": window,
         "services": services,
+        "regions": regions or [],
         "fleet": [_to_dict(s) for s in summaries if s.resource_id is None],
         "resources": [_to_dict(s) for s in summaries if s.resource_id is not None],
         "data_gaps": data_gaps or [],
@@ -671,10 +692,12 @@ def render_correlate(
     min_severity: str,
     output_format: str = "terminal",
     data_gaps: list[str] | None = None,
+    regions: list[str] | None = None,
 ) -> None:
     if output_format == "json":
-        _render_correlate_json(correlated, mode, min_severity, data_gaps)
+        _render_correlate_json(correlated, mode, min_severity, data_gaps, regions)
         return
+    _render_regions(regions)
     _render_correlate_terminal(correlated, mode, min_severity)
     render_data_gaps(data_gaps)
 
@@ -710,6 +733,7 @@ def _render_correlate_terminal(
         else:
             table = Table(show_header=True, header_style="bold magenta", box=None, padding=(0, 1))
             table.add_column("Time (UTC)", style="dim", no_wrap=True)
+            table.add_column("Region", no_wrap=True)
             table.add_column("Event", style="cyan")
             table.add_column("User / Role")
             table.add_column("Resources", style="dim")
@@ -717,6 +741,7 @@ def _render_correlate_terminal(
             for evt in ca.events:
                 table.add_row(
                     evt.event_time.strftime("%Y-%m-%d %H:%M"),
+                    evt.region or "—",
                     evt.event_name,
                     evt.username or "—",
                     ", ".join(evt.resources[:3]) or "—",
@@ -740,10 +765,12 @@ def _render_correlate_json(
     mode: str,
     min_severity: str,
     data_gaps: list[str] | None = None,
+    regions: list[str] | None = None,
 ) -> None:
     def _evt_to_dict(e: ChangeEvent) -> dict:
         return {
             "event_time": e.event_time.isoformat(),
+            "region": e.region,
             "event_name": e.event_name,
             "username": e.username,
             "resources": e.resources,
@@ -751,6 +778,7 @@ def _render_correlate_json(
 
     print(json.dumps({
         "schema_version": 1,
+        "regions": regions or [],
         "mode": mode,
         "min_severity": min_severity,
         "correlations": [

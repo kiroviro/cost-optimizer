@@ -22,6 +22,9 @@ class Config:
     required_tags: list[str] = field(default_factory=list)
     llm_model: str | None = None
     llm_max_tokens: int = 2048
+    # Regions scanned by metrics, recommendations, correlate and analyze.
+    # Empty → the region of the AWS session; ["all"] → every enabled region.
+    regions: list[str] = field(default_factory=list)
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -69,6 +72,7 @@ def load_config(path: str | Path | None = None) -> Config:
                 required_tags=data.get("required_tags", []),
                 llm_model=data.get("llm", {}).get("model"),
                 llm_max_tokens=data.get("llm", {}).get("max_tokens", 2048),
+                regions=data.get("regions", []),
             )
 
     return Config()

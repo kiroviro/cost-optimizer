@@ -13,6 +13,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from tenacity import retry
 
+from aws_cost_optimizer.collectors.regions import DEFAULT_REGION
 from aws_cost_optimizer.collectors.retry import RETRY, error_label
 from aws_cost_optimizer.models import MetricSummary
 
@@ -88,8 +89,8 @@ _METRICS: dict[str, list[_MetricDef]] = {
         _MetricDef("ActiveConnectionCount", "AWS/NatGateway", "Average", "Count"),
     ],
     "cloudfront": [
-        # NOTE: CloudFront publishes metrics only to us-east-1, regardless of the
-        # collector's region setting. Results will be empty for other regions.
+        # CloudFront publishes metrics only to us-east-1: collect_metrics reads
+        # it through a us-east-1 collector whatever regions were asked for.
         _MetricDef("Requests", "AWS/CloudFront", "Sum", "Count"),
         _MetricDef("BytesDownloaded", "AWS/CloudFront", "Sum", "Bytes"),
         _MetricDef("TotalErrorRate", "AWS/CloudFront", "Average", "Percent"),
@@ -111,7 +112,7 @@ def parse_window(window: str) -> tuple[datetime, datetime, int]:
 
 
 class CloudWatchCollector:
-    def __init__(self, region: str = "us-east-1"):
+    def __init__(self, region: str = DEFAULT_REGION):
         self._region = region
         self._cw = boto3.client("cloudwatch", region_name=region)
         self._ec2 = boto3.client("ec2", region_name=region)
@@ -143,7 +144,8 @@ class CloudWatchCollector:
                 per_resource = self._service_metrics(key, start, end, period)
             except (ClientError, BotoCoreError) as error:
                 self.warnings.append(
-                    f"CloudWatch metrics for {key} unavailable ({error_label(error)})"
+                    f"CloudWatch metrics for {key} in {self._region} unavailable "
+                    f"({error_label(error)})"
                 )
                 continue
             summaries.extend(per_resource)
@@ -363,6 +365,49 @@ class CloudWatchCollector:
             next_token = response.get("NextToken")
             if not next_token:
                 break
+
+
+# ── Several regions ─────────────────────────────────────────────────────────
+
+# CloudFront is a global service: its metrics exist only in us-east-1.
+_GLOBAL_SERVICES = {"cloudfront"}
+_GLOBAL_METRICS_REGION = "us-east-1"
+GLOBAL_REGION_LABEL = "global"
+
+
+def collect_metrics(
+    regions: list[str], services: list[str], window: str = "7d"
+) -> tuple[list[MetricSummary], list[str]]:
+    """Fetch metrics from every region. Returns (metrics, warnings).
+
+    Per-resource rows carry their region. Fleet aggregates (resource_id=None)
+    are computed once per service+metric across all regions. A global service
+    is read once, whatever regions were asked for. `warnings` has one line
+    per service and region that could not be read.
+    """
+    regional = [s for s in services if s.lower() not in _GLOBAL_SERVICES]
+    global_services = [s for s in services if s.lower() in _GLOBAL_SERVICES]
+    # (region of the clients, region label on the rows, services to read there)
+    plan = [(region, region, regional) for region in regions] if regional else []
+    if global_services:
+        plan.append((_GLOBAL_METRICS_REGION, GLOBAL_REGION_LABEL, global_services))
+
+    by_service: dict[str, list[MetricSummary]] = {}
+    warnings: list[str] = []
+    for client_region, label, wanted in plan:
+        collector = CloudWatchCollector(client_region)
+        for metric in collector.get_metrics(wanted, window):
+            if metric.resource_id is None:
+                continue  # the fleet is aggregated below, across regions
+            metric.region = label
+            by_service.setdefault(metric.service, []).append(metric)
+        warnings.extend(collector.warnings)
+
+    metrics: list[MetricSummary] = []
+    for per_resource in by_service.values():
+        metrics.extend(per_resource)
+        metrics.extend(_aggregate_fleet(per_resource))
+    return metrics, warnings
 
 
 # ── Module-level helpers ────────────────────────────────────────────────────

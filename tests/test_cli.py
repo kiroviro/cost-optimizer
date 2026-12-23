@@ -11,6 +11,7 @@ from aws_cost_optimizer.config import Config
 from tests.helpers import client_error, make_service
 
 TODAY = date(2026, 3, 1)
+SESSION_REGION = "eu-north-1"
 EC2 = "Amazon Elastic Compute Cloud - Compute"
 NO_ACCESS = "AccessDeniedException"
 
@@ -54,12 +55,85 @@ def cloud(monkeypatch):
 
     monkeypatch.setattr(cli, "load_config", lambda path=None: Config())
     monkeypatch.setattr(cli, "_utc_today", lambda: TODAY)
-    with patch("boto3.client", side_effect=lambda name, **_: clients[name]):
+    # The session region comes from here, never from the developer's own profile.
+    monkeypatch.setenv("AWS_DEFAULT_REGION", SESSION_REGION)
+    monkeypatch.setenv("AWS_CONFIG_FILE", "/nonexistent/config")
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    with patch("boto3.client", side_effect=lambda name, **_: clients[name]) as factory:
+        clients["factory"] = factory
         yield clients
+
+
+def regions_used(cloud, service: str) -> set[str]:
+    """Regions in which the CLI created a client for `service`."""
+    calls = cloud["factory"].call_args_list
+    return {call.kwargs["region_name"] for call in calls if call.args[0] == service}
 
 
 def invoke(*args: str, env: dict | None = None):
     return CliRunner().invoke(cli.main, list(args), env=env)
+
+
+class TestRegions:
+    @pytest.mark.parametrize(
+        ("command", "service"),
+        [("metrics", "rds"), ("recommendations", "rds"), ("correlate", "cloudtrail")],
+    )
+    def test_region_option_selects_the_regions_scanned(self, cloud, command, service):
+        result = invoke(
+            command, "--region", "eu-central-1", "--region", "us-west-2", "--output", "json"
+        )
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["regions"] == ["eu-central-1", "us-west-2"]
+        used = regions_used(cloud, service)
+        # us-east-1 may appear too: the collector for global CloudFront lives there.
+        assert {"eu-central-1", "us-west-2"} <= used and SESSION_REGION not in used
+
+    def test_default_is_the_session_region(self, cloud):
+        result = invoke("metrics", "--service", "rds", "--output", "json")
+
+        assert json.loads(result.output)["regions"] == [SESSION_REGION]
+        assert regions_used(cloud, "rds") == {SESSION_REGION}
+
+    def test_all_scans_the_regions_enabled_for_the_account(self, cloud):
+        cloud["ec2"].describe_regions.return_value = {
+            "Regions": [{"RegionName": "sa-east-1"}, {"RegionName": "eu-central-1"}]
+        }
+
+        result = invoke("metrics", "--region", "all", "--output", "json")
+
+        assert json.loads(result.output)["regions"] == ["eu-central-1", "sa-east-1"]
+
+    def test_metrics_exits_non_zero_when_nothing_could_be_read(self, cloud):
+        cloud["rds"].get_paginator.side_effect = client_error(NO_ACCESS)
+
+        result = invoke("metrics", "--service", "rds", "--output", "json")
+
+        assert result.exit_code == 1
+        assert len(json.loads(result.output)["data_gaps"]) == 1
+
+    def test_all_fails_clearly_when_regions_cannot_be_listed(self, cloud):
+        cloud["ec2"].describe_regions.side_effect = client_error("UnauthorizedOperation")
+
+        result = invoke("metrics", "--region", "all")
+
+        assert result.exit_code != 0
+        assert "UnauthorizedOperation" in result.output and "--region" in result.output
+
+    def test_events_from_every_region_are_merged(self, cloud):
+        cloud["cloudtrail"].lookup_events.return_value = {"Events": [{
+            "EventName": "RunInstances",
+            "EventTime": datetime(2026, 2, 25, 12, tzinfo=timezone.utc),
+        }]}
+
+        result = invoke(
+            "correlate", "--mode", "wow", "--output", "json",
+            "--region", "eu-central-1", "--region", "us-west-2",
+        )
+
+        events = json.loads(result.output)["correlations"][0]["events"]
+        assert sorted(event["region"] for event in events) == ["eu-central-1", "us-west-2"]
 
 
 class TestDataGaps:

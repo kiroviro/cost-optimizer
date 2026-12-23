@@ -86,6 +86,24 @@ llm:
   max_tokens: 2048
 ```
 
+## Regions
+
+Cost Explorer is global, so `report`, `alerts` and `tags` always cover the whole
+account. CloudWatch, EC2 and CloudTrail are regional: `metrics`,
+`recommendations`, `correlate` and `analyze` only see resources in the regions
+they scan. The regions come from, in this order:
+
+1. `--region REGION` on the command line (repeat it for several regions)
+2. `regions:` in `config.yaml`
+3. the region of your AWS session (`AWS_DEFAULT_REGION` or the profile), else `us-east-1`
+
+Use `all` (`--region all`, or `regions: [all]`) to scan every region enabled
+for the account. Every report names the regions it scanned and the region of
+each finding. CloudFront is global and is always read, whatever the regions.
+
+Savings estimates split a service's account-wide spend over the resources
+found, so they are most accurate when every region with resources is scanned.
+
 ## Commands
 
 ### `report`
@@ -117,7 +135,7 @@ Modes:
 aws-cost-optimizer metrics [--service ec2|rds|lambda|alb|eks|ebs|s3|natgateway|cloudfront|all]
                            [--window 1d|3d|7d|2w|1m|1q]
                            [--breakdown/--no-breakdown]
-                           [--output terminal|json]
+                           [--region REGION ...] [--output terminal|json]
 ```
 
 Classifies resources as HEALTHY / WARNING / CRITICAL based on utilization
@@ -127,7 +145,7 @@ thresholds. Defaults to the services listed in `metrics_services` in config.
 
 ```
 aws-cost-optimizer recommendations [--service ...] [--window ...] [--min-severity LOW|MEDIUM|HIGH]
-                                   [--output terminal|json]
+                                   [--region REGION ...] [--output terminal|json]
 ```
 
 16 heuristic checks including:
@@ -159,7 +177,7 @@ Cost Explorer can group costs by them.
 
 ```
 aws-cost-optimizer correlate [--mode wow|mom|rolling] [--min-severity MEDIUM|HIGH]
-                             [--max-events N] [--output terminal|json]
+                             [--max-events N] [--region REGION ...] [--output terminal|json]
 ```
 
 Detects cost anomalies then queries CloudTrail for cost-affecting events
@@ -171,7 +189,7 @@ last 90 days only (CloudTrail LookupEvents limit).
 
 ```
 aws-cost-optimizer analyze [--model MODEL] [--days N] [--window ...] [--max-tokens N]
-                           [--output terminal|json]
+                           [--region REGION ...] [--output terminal|json]
 ```
 
 Runs all checks (CE anomalies, CloudWatch metrics, recommendations) and passes
@@ -216,7 +234,8 @@ Minimum policy required:
       "Effect": "Allow",
       "Action": [
         "ec2:DescribeVolumes",
-        "ec2:DescribeInstances"
+        "ec2:DescribeInstances",
+        "ec2:DescribeRegions"
       ],
       "Resource": "*"
     },

@@ -106,6 +106,7 @@ class MetricSummary:
     resource_id: str | None = None    # None → fleet aggregate
     resource_name: str | None = None  # human-readable (Name tag, function name…)
     status: MetricStatus = field(default=MetricStatus.HEALTHY)
+    region: str | None = None         # region of the resource; None → fleet aggregate
 
 
 # ── Recommendations ───────────────────────────────────────────────────────────
@@ -156,6 +157,7 @@ class Recommendation:
     estimated_savings: float  # $/month; 0.0 if unknown
     severity: Severity
     resource_name: str | None = None
+    region: str | None = None  # None for account-wide findings (RI / Savings Plans)
 
 
 # ── Tag coverage ──────────────────────────────────────────────────────────────
@@ -188,6 +190,7 @@ class ChangeEvent:
     event_name: str
     username: str
     resources: list[str]  # resource names / ARNs
+    region: str | None = None  # region whose CloudTrail recorded the event
 
 
 @dataclass

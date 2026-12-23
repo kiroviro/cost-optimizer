@@ -12,6 +12,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from tenacity import retry
 
+from aws_cost_optimizer.collectors.regions import DEFAULT_REGION
 from aws_cost_optimizer.collectors.retry import RETRY, error_label
 from aws_cost_optimizer.models import RI_SERVICE_DISPLAY
 
@@ -37,8 +38,12 @@ class RecommendationsCollector:
     "nothing to recommend" from "could not look".
     """
 
-    def __init__(self, region: str = "us-east-1"):
-        self._ec2 = boto3.client("ec2", region_name=region)
+    def __init__(self, regions: list[str] | None = None):
+        # EBS volumes are regional: one EC2 client per scanned region.
+        self._ec2_by_region = {
+            region: boto3.client("ec2", region_name=region)
+            for region in regions or [DEFAULT_REGION]
+        }
         # Cost Explorer is a global service; always use us-east-1.
         self._ce = boto3.client("ce", region_name="us-east-1")
         self.warnings: list[str] = []
@@ -52,17 +57,26 @@ class RecommendationsCollector:
             self.warnings.append(f"{source} unavailable{scope} ({label})")
 
     def get_unattached_volumes(self) -> list[dict]:
-        """Return EBS volumes not attached to any instance (state=available)."""
-        try:
-            return self._list_available_volumes()
-        except (ClientError, BotoCoreError) as error:
-            self._record_failures("Unattached EBS volumes", {error_label(error): []})
-            return []
+        """Return EBS volumes not attached to any instance (state=available).
+
+        Every scanned region is read; each volume carries its "Region".
+        """
+        volumes: list[dict] = []
+        failed: dict[str, list[str]] = {}
+        for region, ec2 in self._ec2_by_region.items():
+            try:
+                found = self._list_available_volumes(ec2)
+            except (ClientError, BotoCoreError) as error:
+                failed.setdefault(error_label(error), []).append(region)
+                continue
+            volumes.extend({**volume, "Region": region} for volume in found)
+        self._record_failures("Unattached EBS volumes", failed)
+        return volumes
 
     @retry(**RETRY)
-    def _list_available_volumes(self) -> list[dict]:
+    def _list_available_volumes(self, ec2) -> list[dict]:
         volumes: list[dict] = []
-        paginator = self._ec2.get_paginator("describe_volumes")
+        paginator = ec2.get_paginator("describe_volumes")
         for page in paginator.paginate(
             Filters=[{"Name": "status", "Values": ["available"]}]
         ):

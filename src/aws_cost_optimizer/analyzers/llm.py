@@ -42,6 +42,7 @@ def build_prompt(
     lookback_days: int = 30,
     window: str = "7d",
     data_gaps: list[str] | None = None,
+    regions: list[str] | None = None,
 ) -> tuple[str, str]:
     """Return (system_prompt, user_prompt) for the analyze command.
 
@@ -53,6 +54,9 @@ def build_prompt(
     sections: list[str] = []
 
     sections.append(_fmt_cost_overview(mtd, forecast, currency, lookback_days))
+
+    if regions:
+        sections.append(_fmt_scope(regions))
 
     if anomalies:
         sections.append(_fmt_anomalies(anomalies))
@@ -118,11 +122,20 @@ def _fmt_recommendations(recs: list[Recommendation]) -> str:
     lines = ["## RECOMMENDATIONS (sorted by estimated monthly savings)"]
     for r in recs:
         savings_str = f"~${r.estimated_savings:,.2f}/mo" if r.estimated_savings > 0 else "savings unknown"
+        where = f" ({r.region})" if r.region else ""
         lines.append(
-            f"- [{r.severity.value}] {r.service} / {r.resource_name or r.resource_id}: "
+            f"- [{r.severity.value}] {r.service} / {r.resource_name or r.resource_id}{where}: "
             f"{r.title} — {r.detail} ({savings_str})"
         )
     return "\n".join(lines)
+
+
+def _fmt_scope(regions: list[str]) -> str:
+    return (
+        "## SCOPE\n"
+        f"- Utilization and recommendations cover these regions only: {', '.join(regions)}\n"
+        "- Spend figures cover the whole account."
+    )
 
 
 def _fmt_data_gaps(data_gaps: list[str]) -> str:

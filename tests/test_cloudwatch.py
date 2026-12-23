@@ -7,6 +7,7 @@ import pytest
 from aws_cost_optimizer.collectors.cloudwatch import (
     CloudWatchCollector,
     _aggregate_fleet,
+    collect_metrics,
     parse_window,
 )
 from aws_cost_optimizer.models import MetricSummary
@@ -309,3 +310,67 @@ class TestGetMetrics:
         assert len(collector.warnings) == 1
         assert "rds" in collector.warnings[0]
         assert "AccessDeniedException" in collector.warnings[0]
+
+
+# ---------------------------------------------------------------------------
+# collect_metrics — several regions
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def regional_clients():
+    """Patch boto3.client with one MagicMock per (service, region)."""
+    clients: dict[tuple[str, str], MagicMock] = {}
+
+    def client(name, region_name):
+        return clients.setdefault((name, region_name), MagicMock())
+
+    with patch("boto3.client", side_effect=client):
+        yield client
+
+
+def _one_instance(client, region: str, instance_id: str, load: float) -> None:
+    client("ec2", region).get_paginator.return_value = _make_paginator([{
+        "Reservations": [{"Instances": [{"InstanceId": instance_id}]}]
+    }])
+    client("cloudwatch", region).get_metric_data.return_value = _metric_response([
+        _metric_result("q0m0", [load]),
+    ])
+
+
+class TestCollectMetrics:
+    def test_scans_every_region_and_aggregates_the_fleet_once(self, regional_clients):
+        _one_instance(regional_clients, "eu-central-1", "i-a", load=20.0)
+        _one_instance(regional_clients, "us-west-2", "i-b", load=40.0)
+
+        metrics, warnings = collect_metrics(["eu-central-1", "us-west-2"], ["ec2"], "7d")
+
+        per_resource = {m.resource_id: m.region for m in metrics if m.resource_id}
+        assert per_resource == {"i-a": "eu-central-1", "i-b": "us-west-2"}
+        fleet = [m for m in metrics if m.resource_id is None]
+        assert [m.avg for m in fleet] == [pytest.approx(30.0)]
+        assert warnings == []
+
+    def test_region_that_fails_is_named_and_the_rest_still_collected(self, regional_clients):
+        regional_clients("ec2", "eu-central-1").get_paginator.side_effect = client_error(
+            "UnauthorizedOperation"
+        )
+        _one_instance(regional_clients, "us-west-2", "i-b", load=40.0)
+
+        metrics, warnings = collect_metrics(["eu-central-1", "us-west-2"], ["ec2"], "7d")
+
+        assert {m.resource_id for m in metrics if m.resource_id} == {"i-b"}
+        assert len(warnings) == 1
+        assert "eu-central-1" in warnings[0] and "UnauthorizedOperation" in warnings[0]
+
+    def test_global_service_is_read_once_from_us_east_1(self, regional_clients):
+        regional_clients("cloudfront", "us-east-1").list_distributions.return_value = {
+            "DistributionList": {"Items": [{"Id": "E1"}]}
+        }
+        regional_clients("cloudwatch", "us-east-1").get_metric_data.return_value = (
+            _metric_response([_metric_result("q0m0", [500.0])])
+        )
+
+        metrics, _ = collect_metrics(["eu-central-1", "eu-west-1"], ["cloudfront"], "7d")
+
+        per_resource = [m for m in metrics if m.resource_id]
+        assert [(m.resource_id, m.region) for m in per_resource] == [("E1", "global")]

@@ -76,3 +76,9 @@ class TestLoadConfig:
         )
         cfg = load_config(config_file)
         assert cfg.severity_thresholds.medium_pct == 25.0
+
+    def test_reads_regions(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text("regions:\n  - eu-central-1\n  - us-west-2\n")
+        assert load_config(config_file).regions == ["eu-central-1", "us-west-2"]
+        assert Config().regions == []

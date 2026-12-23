@@ -30,6 +30,7 @@ def _metric(
     max: float = 0.0,
     min: float = 0.0,
     resource_name: str | None = None,
+    region: str | None = None,
 ) -> MetricSummary:
     return MetricSummary(
         service=service,
@@ -40,6 +41,7 @@ def _metric(
         min=min,
         resource_id=resource_id,
         resource_name=resource_name or resource_id,
+        region=region,
     )
 
 
@@ -78,6 +80,19 @@ def _heuristics(recs: list[Recommendation]) -> list[str]:
 class TestAnalyzeRecommendations:
     def test_empty_input_returns_empty(self) -> None:
         assert _run() == []
+
+    def test_same_name_in_two_regions_is_two_resources(self) -> None:
+        metrics = [
+            _metric("Lambda", "api", "Invocations", avg=0.0, region="eu-central-1"),
+            _metric("Lambda", "api", "Invocations", avg=0.0, region="us-west-2"),
+        ]
+        found = _run(metrics=metrics, service_costs={"Lambda": 100.0})
+        assert sorted(r.region for r in found) == ["eu-central-1", "us-west-2"]
+        assert [r.estimated_savings for r in found] == [50.0, 50.0]
+
+    def test_unattached_volume_keeps_its_region(self) -> None:
+        found = _run(volumes=[{"VolumeId": "vol-1", "Size": 10, "Region": "eu-central-1"}])
+        assert found[0].region == "eu-central-1"
 
     def test_results_sorted_by_savings_descending(self) -> None:
         metrics = [

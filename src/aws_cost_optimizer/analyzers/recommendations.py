@@ -1,8 +1,10 @@
 """Heuristic recommendations analyzer.
 
-Each _check_* function implements one heuristic and returns a list of
-Recommendation objects. analyze_recommendations orchestrates all checks and
-returns results sorted by estimated savings descending.
+Each per-resource heuristic is one small check function listed in
+_METRIC_CHECKS; _check_metrics runs them and prices the findings. The RI and
+Savings Plans checks work on account-level data. analyze_recommendations
+orchestrates all checks and returns results sorted by estimated savings
+descending.
 
 Savings estimates use real data only:
   - Per-resource: service total cost ÷ resource count (rough proxy)
@@ -10,6 +12,8 @@ Savings estimates use real data only:
   - EC2 rightsizing: CE Rightsizing API value when available
 """
 from __future__ import annotations
+
+from typing import NamedTuple
 
 from aws_cost_optimizer.models import (
     RI_SERVICE_DISPLAY,
@@ -66,22 +70,10 @@ def analyze_recommendations(
         sp_purchase_recs: SP purchase recommendation dicts from get_sp_purchase_recommendations().
     """
     thresholds = thresholds or RecommendationThresholds()
-    index = _build_index(metrics)
-    by_service = _group_by_service(index)
 
     recs: list[Recommendation] = []
-    recs.extend(_check_idle_ec2(index, by_service, service_costs, thresholds))
-    recs.extend(_check_oversized_ec2(index, by_service, service_costs, rightsizing, thresholds))
-    recs.extend(_check_idle_rds(index, by_service, service_costs, thresholds))
-    recs.extend(_check_high_lambda_errors(index, by_service, service_costs, thresholds))
-    recs.extend(_check_stale_lambda(index, by_service, service_costs, thresholds))
+    recs.extend(_check_metrics(metrics, service_costs, rightsizing, thresholds))
     recs.extend(_check_unattached_ebs(unattached_volumes, thresholds))
-    recs.extend(_check_low_throughput_ebs(index, by_service, service_costs, thresholds))
-    recs.extend(_check_underutilized_eks(index, by_service, service_costs, thresholds))
-    recs.extend(_check_large_s3(index, by_service, service_costs, thresholds))
-    recs.extend(_check_idle_alb(index, by_service, service_costs, thresholds))
-    recs.extend(_check_high_nat_transfer(index, by_service, service_costs, thresholds))
-    recs.extend(_check_high_cloudfront_errors(index, by_service, service_costs, thresholds))
     recs.extend(_check_underutilized_ris(ri_utilization or [], thresholds))
     recs.extend(_check_underutilized_sps(sp_utilization or [], thresholds))
     recs.extend(_check_ri_purchase_opportunity(ri_purchase_recs or [], thresholds))
@@ -90,28 +82,37 @@ def analyze_recommendations(
     return sorted(recs, key=lambda r: -r.estimated_savings)
 
 
-# ── Indexing helpers ──────────────────────────────────────────────────────────
+# ── Per-resource metric checks ────────────────────────────────────────────────
 
-def _build_index(
-    metrics: list[MetricSummary],
-) -> dict[str, dict[str, MetricSummary]]:
-    """Index per-resource metrics as {resource_id: {metric_name: summary}}."""
-    index: dict[str, dict[str, MetricSummary]] = {}
-    for m in metrics:
-        if m.resource_id is None:
+# The metrics of one resource: metric name → summary.
+ResourceMetrics = dict[str, MetricSummary]
+
+
+class _Finding(NamedTuple):
+    """What a check found on one resource. `subject` is the metric that names it."""
+    subject: MetricSummary
+    heuristic: str
+    title: str
+    detail: str
+
+
+def _resources_by_service(metrics: list[MetricSummary]) -> dict[str, list[ResourceMetrics]]:
+    """Group per-resource metrics as {service: [metrics of one resource, ...]}.
+
+    A resource is identified by service, region and id: Lambda functions, RDS
+    instances and EKS clusters can carry the same name in several regions.
+    Fleet aggregates (resource_id=None) are ignored.
+    """
+    resources: dict[tuple, ResourceMetrics] = {}
+    for metric in metrics:
+        if metric.resource_id is None:
             continue
-        index.setdefault(m.resource_id, {})[m.metric_name] = m
-    return index
+        key = (metric.service, metric.region, metric.resource_id)
+        resources.setdefault(key, {})[metric.metric_name] = metric
 
-
-def _group_by_service(
-    index: dict[str, dict[str, MetricSummary]],
-) -> dict[str, list[str]]:
-    """Map service display name → list of resource_ids."""
-    by_service: dict[str, list[str]] = {}
-    for rid, metric_map in index.items():
-        service = next(iter(metric_map.values())).service
-        by_service.setdefault(service, []).append(rid)
+    by_service: dict[str, list[ResourceMetrics]] = {}
+    for (service, _, _), resource in resources.items():
+        by_service.setdefault(service, []).append(resource)
     return by_service
 
 
@@ -119,393 +120,260 @@ def _per_resource_savings(service_cost: float, count: int) -> float:
     return round(service_cost / count, 2) if count > 0 else 0.0
 
 
-# ── Heuristic functions ───────────────────────────────────────────────────────
-
-def _check_idle_ec2(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("EC2", [])
-    if not ids:
-        return []
-    savings = _per_resource_savings(service_costs.get("EC2", 0.0), len(ids))
-    recs = []
-    for rid in ids:
-        cpu = index[rid].get("CPUUtilization")
-        if cpu and cpu.avg < thresholds.idle_cpu_pct:
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=cpu.resource_name,
-                service="EC2",
-                heuristic="idle_ec2",
-                title="Idle EC2 instance",
-                detail=f"avg CPU {cpu.avg:.1f}% — consider stopping or terminating",
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
+def _rightsizing_savings(rightsizing: list[dict]) -> dict[str, float]:
+    """Monthly savings per instance id, as estimated by the CE Rightsizing API."""
+    savings: dict[str, float] = {}
+    for item in rightsizing:
+        current = item.get("CurrentInstance", {})
+        instance_id = current.get("ResourceId", "")
+        if not instance_id:
+            continue
+        if item.get("RightsizingType") == "TERMINATE":
+            savings[instance_id] = float(current.get("MonthlyCost", 0) or 0)
+            continue
+        targets = item.get("ModifyRecommendationDetail", {}).get("TargetInstances", [])
+        savings[instance_id] = (
+            float(targets[0].get("EstimatedMonthlySavings", 0) or 0) if targets else 0.0
+        )
+    return savings
 
 
-def _check_oversized_ec2(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
+def _idle_ec2(resource: ResourceMetrics, thresholds: RecommendationThresholds) -> _Finding | None:
+    load = resource.get("CPUUtilization")
+    if load and load.avg < thresholds.idle_cpu_pct:
+        return _Finding(
+            load, "idle_ec2", "Idle EC2 instance",
+            f"avg CPU {load.avg:.1f}% — consider stopping or terminating",
+        )
+    return None
+
+
+def _oversized_ec2(
+    resource: ResourceMetrics, thresholds: RecommendationThresholds
+) -> _Finding | None:
+    load = resource.get("CPUUtilization")
+    # Only flag as oversized if NOT already in the idle range
+    if load and thresholds.idle_cpu_pct <= load.avg < thresholds.underutilized_cpu_pct:
+        return _Finding(
+            load, "oversized_ec2", "Oversized EC2 instance",
+            f"avg CPU {load.avg:.1f}% — consider downsizing to a smaller instance type",
+        )
+    return None
+
+
+def _idle_rds(resource: ResourceMetrics, thresholds: RecommendationThresholds) -> _Finding | None:
+    load = resource.get("CPUUtilization")
+    connections = resource.get("DatabaseConnections")
+    if (
+        load and load.avg < thresholds.idle_cpu_pct
+        and connections and connections.avg < thresholds.idle_connections
+    ):
+        return _Finding(
+            load, "idle_rds", "Idle RDS instance",
+            f"avg CPU {load.avg:.1f}%, avg connections {connections.avg:.0f} "
+            "— consider stopping or deleting",
+        )
+    return None
+
+
+def _high_lambda_errors(
+    resource: ResourceMetrics, thresholds: RecommendationThresholds
+) -> _Finding | None:
+    invocations = resource.get("Invocations")
+    errors = resource.get("Errors")
+    if not invocations or not errors or invocations.avg == 0:
+        return None
+    # Skip stale functions — stale_lambda is the more actionable recommendation.
+    if invocations.avg < thresholds.stale_invocations_threshold:
+        return None
+    error_rate_pct = (errors.avg / invocations.avg) * 100
+    if error_rate_pct > thresholds.high_error_rate_pct:
+        return _Finding(
+            invocations, "high_lambda_errors", "High Lambda error rate",
+            f"error rate {error_rate_pct:.1f}% "
+            "— investigate failures to reduce wasted compute",
+        )
+    return None
+
+
+def _stale_lambda(
+    resource: ResourceMetrics, thresholds: RecommendationThresholds
+) -> _Finding | None:
+    invocations = resource.get("Invocations")
+    if invocations and invocations.avg < thresholds.stale_invocations_threshold:
+        return _Finding(
+            invocations, "stale_lambda", "Stale Lambda function",
+            f"avg {invocations.avg:.2f} invocations/period "
+            "— function may be unused; consider deleting",
+        )
+    return None
+
+
+def _low_throughput_ebs(
+    resource: ResourceMetrics, thresholds: RecommendationThresholds
+) -> _Finding | None:
+    throughput = resource.get("VolumeThroughputPercentage")
+    if throughput and throughput.avg < thresholds.low_throughput_pct:
+        return _Finding(
+            throughput, "low_throughput_ebs", "Low-throughput EBS volume",
+            f"avg throughput {throughput.avg:.1f}% "
+            "— consider downgrading to gp3 or a lower-cost volume type",
+        )
+    return None
+
+
+def _underutilized_eks(
+    resource: ResourceMetrics, thresholds: RecommendationThresholds
+) -> _Finding | None:
+    load = resource.get("node_cpu_utilization")
+    memory = resource.get("node_memory_utilization")
+    if (
+        load and load.avg < thresholds.idle_cpu_pct
+        and memory and memory.avg < thresholds.idle_memory_pct
+    ):
+        return _Finding(
+            load, "underutilized_eks", "Underutilized EKS cluster",
+            f"node CPU {load.avg:.1f}%, memory {memory.avg:.1f}% "
+            "— consider scaling down node groups or enabling Karpenter",
+        )
+    return None
+
+
+def _large_s3(resource: ResourceMetrics, thresholds: RecommendationThresholds) -> _Finding | None:
+    size = resource.get("BucketSizeBytes")
+    if size and size.avg > thresholds.large_bucket_gb * _BYTES_PER_GIB:
+        return _Finding(
+            size, "large_s3", "Large S3 bucket",
+            f"{size.avg / _BYTES_PER_GIB:.0f} GiB — review lifecycle policies; "
+            "consider S3 Intelligent-Tiering or Glacier for infrequently accessed data",
+        )
+    return None
+
+
+def _idle_alb(resource: ResourceMetrics, thresholds: RecommendationThresholds) -> _Finding | None:
+    requests = resource.get("RequestCount")
+    if requests and requests.avg < thresholds.idle_alb_requests:
+        return _Finding(
+            requests, "idle_alb", "Idle Application Load Balancer",
+            f"avg {requests.avg:.2f} requests/period "
+            "— load balancer may be unused; consider deleting",
+        )
+    return None
+
+
+def _high_nat_transfer(
+    resource: ResourceMetrics, thresholds: RecommendationThresholds
+) -> _Finding | None:
+    transfer = resource.get("BytesInFromSource")
+    if transfer and transfer.avg > thresholds.high_nat_bytes_gb * _BYTES_PER_GIB:
+        return _Finding(
+            transfer, "high_nat_transfer", "High NAT Gateway data transfer",
+            f"avg {transfer.avg / _BYTES_PER_GIB:.1f} GiB/period — consider VPC Gateway "
+            "Endpoints for S3/DynamoDB or Interface Endpoints for other services",
+        )
+    return None
+
+
+def _high_cloudfront_errors(
+    resource: ResourceMetrics, thresholds: RecommendationThresholds
+) -> _Finding | None:
+    error_rate = resource.get("TotalErrorRate")
+    if error_rate and error_rate.avg > thresholds.high_error_rate_pct:
+        return _Finding(
+            error_rate, "high_cloudfront_errors", "High CloudFront error rate",
+            f"avg error rate {error_rate.avg:.1f}% — investigate origin errors "
+            "to reduce failed requests and unnecessary data transfer costs",
+        )
+    return None
+
+
+# (service, check), in report order. The checks of one service never overlap:
+# a resource gets at most one finding per service.
+_METRIC_CHECKS = [
+    ("EC2", _idle_ec2),
+    ("EC2", _oversized_ec2),
+    ("RDS", _idle_rds),
+    ("Lambda", _high_lambda_errors),
+    ("Lambda", _stale_lambda),
+    ("EBS", _low_throughput_ebs),
+    ("EKS", _underutilized_eks),
+    ("S3", _large_s3),
+    ("ALB", _idle_alb),
+    ("NAT Gateway", _high_nat_transfer),
+    ("CloudFront", _high_cloudfront_errors),
+]
+
+
+def _check_metrics(
+    metrics: list[MetricSummary],
     service_costs: dict[str, float],
     rightsizing: list[dict],
     thresholds: RecommendationThresholds,
 ) -> list[Recommendation]:
-    ids = by_service.get("EC2", [])
-    if not ids:
-        return []
+    """Run every per-resource metric check and price each finding."""
+    by_service = _resources_by_service(metrics)
+    rightsizing_savings = _rightsizing_savings(rightsizing)
 
-    # Build rightsizing savings lookup from CE API: instance_id → monthly savings
-    rs_savings: dict[str, float] = {}
-    for r in rightsizing:
-        iid = r.get("CurrentInstance", {}).get("ResourceId", "")
-        if not iid:
-            continue
-        if r.get("RightsizingType") == "TERMINATE":
-            val = float(r.get("CurrentInstance", {}).get("MonthlyCost", 0) or 0)
-        else:
-            targets = r.get("ModifyRecommendationDetail", {}).get("TargetInstances", [])
-            val = float(targets[0].get("EstimatedMonthlySavings", 0) or 0) if targets else 0.0
-        rs_savings[iid] = val
-
-    default_savings = _per_resource_savings(service_costs.get("EC2", 0.0), len(ids))
-    recs = []
-    for rid in ids:
-        cpu = index[rid].get("CPUUtilization")
-        if not cpu:
-            continue
-        # Only flag as oversized if NOT already in the idle range
-        if thresholds.idle_cpu_pct <= cpu.avg < thresholds.underutilized_cpu_pct:
-            savings = rs_savings.get(rid, default_savings)
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=cpu.resource_name,
-                service="EC2",
-                heuristic="oversized_ec2",
-                title="Oversized EC2 instance",
-                detail=f"avg CPU {cpu.avg:.1f}% — consider downsizing to a smaller instance type",
+    found: list[Recommendation] = []
+    for service, check in _METRIC_CHECKS:
+        resources = by_service.get(service, [])
+        service_cost = service_costs.get(service, 0.0)
+        if service == "EBS" and "EBS" not in service_costs:
+            # EBS is billed under EC2; fall back to EC2 cost if no dedicated EBS entry.
+            service_cost = service_costs.get("EC2", 0.0)
+        # Rough proxy: the service's spend split evenly over its resources.
+        share = _per_resource_savings(service_cost, len(resources))
+        for resource in resources:
+            finding = check(resource, thresholds)
+            if finding is None:
+                continue
+            subject = finding.subject
+            savings = share
+            if finding.heuristic == "oversized_ec2":
+                # Prefer the CE Rightsizing API estimate when it has this instance.
+                savings = rightsizing_savings.get(subject.resource_id, share)
+            found.append(Recommendation(
+                resource_id=subject.resource_id,
+                resource_name=subject.resource_name,
+                region=subject.region,
+                service=service,
+                heuristic=finding.heuristic,
+                title=finding.title,
+                detail=finding.detail,
                 estimated_savings=savings,
                 severity=classify_recommendation_severity(savings, thresholds),
             ))
-    return recs
-
-
-def _check_idle_rds(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("RDS", [])
-    if not ids:
-        return []
-    savings = _per_resource_savings(service_costs.get("RDS", 0.0), len(ids))
-    recs = []
-    for rid in ids:
-        cpu = index[rid].get("CPUUtilization")
-        conns = index[rid].get("DatabaseConnections")
-        if (
-            cpu and cpu.avg < thresholds.idle_cpu_pct
-            and conns and conns.avg < thresholds.idle_connections
-        ):
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=cpu.resource_name,
-                service="RDS",
-                heuristic="idle_rds",
-                title="Idle RDS instance",
-                detail=(
-                    f"avg CPU {cpu.avg:.1f}%, avg connections {conns.avg:.0f} "
-                    "— consider stopping or deleting"
-                ),
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
-
-
-def _check_high_lambda_errors(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("Lambda", [])
-    if not ids:
-        return []
-    savings = _per_resource_savings(service_costs.get("Lambda", 0.0), len(ids))
-    recs = []
-    for rid in ids:
-        invocations = index[rid].get("Invocations")
-        errors = index[rid].get("Errors")
-        if not invocations or not errors or invocations.avg == 0:
-            continue
-        # Skip stale functions — stale_lambda is the more actionable recommendation.
-        if invocations.avg < thresholds.stale_invocations_threshold:
-            continue
-        error_rate_pct = (errors.avg / invocations.avg) * 100
-        if error_rate_pct > thresholds.high_error_rate_pct:
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=invocations.resource_name,
-                service="Lambda",
-                heuristic="high_lambda_errors",
-                title="High Lambda error rate",
-                detail=(
-                    f"error rate {error_rate_pct:.1f}% "
-                    "— investigate failures to reduce wasted compute"
-                ),
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
-
-
-def _check_stale_lambda(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("Lambda", [])
-    if not ids:
-        return []
-    savings = _per_resource_savings(service_costs.get("Lambda", 0.0), len(ids))
-    recs = []
-    for rid in ids:
-        invocations = index[rid].get("Invocations")
-        if invocations and invocations.avg < thresholds.stale_invocations_threshold:
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=invocations.resource_name,
-                service="Lambda",
-                heuristic="stale_lambda",
-                title="Stale Lambda function",
-                detail=(
-                    f"avg {invocations.avg:.2f} invocations/period "
-                    "— function may be unused; consider deleting"
-                ),
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
+    return found
 
 
 def _check_unattached_ebs(
     volumes: list[dict],
     thresholds: RecommendationThresholds,
 ) -> list[Recommendation]:
-    recs = []
-    for vol in volumes:
-        vid = vol.get("VolumeId", "")
-        if not vid:
+    found: list[Recommendation] = []
+    for volume in volumes:
+        volume_id = volume.get("VolumeId", "")
+        if not volume_id:
             continue
-        size_gib = vol.get("Size", 0)
-        vol_type = vol.get("VolumeType", "gp2")
-        name = next((t["Value"] for t in vol.get("Tags", []) if t["Key"] == "Name"), None)
-        savings = round(size_gib * _EBS_COST_PER_GIB.get(vol_type, 0.10), 2)
-        recs.append(Recommendation(
-            resource_id=vid,
+        size_gib = volume.get("Size", 0)
+        volume_type = volume.get("VolumeType", "gp2")
+        name = next((t["Value"] for t in volume.get("Tags", []) if t["Key"] == "Name"), None)
+        savings = round(size_gib * _EBS_COST_PER_GIB.get(volume_type, 0.10), 2)
+        found.append(Recommendation(
+            resource_id=volume_id,
             resource_name=name,
+            region=volume.get("Region"),
             service="EBS",
             heuristic="unattached_ebs",
             title="Unattached EBS volume",
-            detail=f"{size_gib} GiB {vol_type} — not attached to any instance; consider deleting",
+            detail=(
+                f"{size_gib} GiB {volume_type} — not attached to any instance; "
+                "consider deleting"
+            ),
             estimated_savings=savings,
             severity=classify_recommendation_severity(savings, thresholds),
         ))
-    return recs
-
-
-def _check_low_throughput_ebs(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("EBS", [])
-    if not ids:
-        return []
-    # EBS is billed under EC2; fall back to EC2 cost if no dedicated EBS entry.
-    ebs_cost = service_costs.get("EBS", service_costs.get("EC2", 0.0))
-    savings = _per_resource_savings(ebs_cost, len(ids))
-    recs = []
-    for rid in ids:
-        tp = index[rid].get("VolumeThroughputPercentage")
-        if tp and tp.avg < thresholds.low_throughput_pct:
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=tp.resource_name,
-                service="EBS",
-                heuristic="low_throughput_ebs",
-                title="Low-throughput EBS volume",
-                detail=(
-                    f"avg throughput {tp.avg:.1f}% "
-                    "— consider downgrading to gp3 or a lower-cost volume type"
-                ),
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
-
-
-def _check_underutilized_eks(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("EKS", [])
-    if not ids:
-        return []
-    savings = _per_resource_savings(service_costs.get("EKS", 0.0), len(ids))
-    recs = []
-    for rid in ids:
-        cpu = index[rid].get("node_cpu_utilization")
-        mem = index[rid].get("node_memory_utilization")
-        if cpu and cpu.avg < thresholds.idle_cpu_pct and mem and mem.avg < thresholds.idle_memory_pct:
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=cpu.resource_name,
-                service="EKS",
-                heuristic="underutilized_eks",
-                title="Underutilized EKS cluster",
-                detail=(
-                    f"node CPU {cpu.avg:.1f}%, memory {mem.avg:.1f}% "
-                    "— consider scaling down node groups or enabling Karpenter"
-                ),
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
-
-
-def _check_large_s3(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("S3", [])
-    if not ids:
-        return []
-    savings = _per_resource_savings(service_costs.get("S3", 0.0), len(ids))
-    threshold_bytes = thresholds.large_bucket_gb * _BYTES_PER_GIB
-    recs = []
-    for rid in ids:
-        size = index[rid].get("BucketSizeBytes")
-        if size and size.avg > threshold_bytes:
-            size_gib = size.avg / _BYTES_PER_GIB
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=size.resource_name,
-                service="S3",
-                heuristic="large_s3",
-                title="Large S3 bucket",
-                detail=(
-                    f"{size_gib:.0f} GiB — review lifecycle policies; "
-                    "consider S3 Intelligent-Tiering or Glacier for infrequently accessed data"
-                ),
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
-
-
-def _check_idle_alb(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("ALB", [])
-    if not ids:
-        return []
-    savings = _per_resource_savings(service_costs.get("ALB", 0.0), len(ids))
-    recs = []
-    for rid in ids:
-        req = index[rid].get("RequestCount")
-        if req and req.avg < thresholds.idle_alb_requests:
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=req.resource_name,
-                service="ALB",
-                heuristic="idle_alb",
-                title="Idle Application Load Balancer",
-                detail=(
-                    f"avg {req.avg:.2f} requests/period "
-                    "— load balancer may be unused; consider deleting"
-                ),
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
-
-
-def _check_high_nat_transfer(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("NAT Gateway", [])
-    if not ids:
-        return []
-    savings = _per_resource_savings(service_costs.get("NAT Gateway", 0.0), len(ids))
-    threshold_bytes = thresholds.high_nat_bytes_gb * _BYTES_PER_GIB
-    recs = []
-    for rid in ids:
-        tx = index[rid].get("BytesInFromSource")
-        if tx and tx.avg > threshold_bytes:
-            transfer_gib = tx.avg / _BYTES_PER_GIB
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=tx.resource_name,
-                service="NAT Gateway",
-                heuristic="high_nat_transfer",
-                title="High NAT Gateway data transfer",
-                detail=(
-                    f"avg {transfer_gib:.1f} GiB/period — consider VPC Gateway Endpoints "
-                    "for S3/DynamoDB or Interface Endpoints for other services"
-                ),
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
-
-
-def _check_high_cloudfront_errors(
-    index: dict[str, dict[str, MetricSummary]],
-    by_service: dict[str, list[str]],
-    service_costs: dict[str, float],
-    thresholds: RecommendationThresholds,
-) -> list[Recommendation]:
-    ids = by_service.get("CloudFront", [])
-    if not ids:
-        return []
-    savings = _per_resource_savings(service_costs.get("CloudFront", 0.0), len(ids))
-    recs = []
-    for rid in ids:
-        err = index[rid].get("TotalErrorRate")
-        if err and err.avg > thresholds.high_error_rate_pct:
-            recs.append(Recommendation(
-                resource_id=rid,
-                resource_name=err.resource_name,
-                service="CloudFront",
-                heuristic="high_cloudfront_errors",
-                title="High CloudFront error rate",
-                detail=(
-                    f"avg error rate {err.avg:.1f}% — investigate origin errors "
-                    "to reduce failed requests and unnecessary data transfer costs"
-                ),
-                estimated_savings=savings,
-                severity=classify_recommendation_severity(savings, thresholds),
-            ))
-    return recs
+    return found
 
 
 # ── Commitment checks (RI / Savings Plans) ────────────────────────────────────

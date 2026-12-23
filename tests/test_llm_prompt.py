@@ -186,6 +186,11 @@ class TestFmtRecommendations:
                                              resource_id="i-001", resource_name="web-01")])
         assert "web-01" in section
 
+    def test_region_named_when_known(self) -> None:
+        finding = _rec("EC2", "idle_ec2", "Idle", 100.0)
+        finding.region = "eu-central-1"
+        assert "eu-central-1" in _fmt_recommendations([finding])
+
     def test_resource_id_used_when_no_name(self) -> None:
         section = _fmt_recommendations([_rec("EC2", "idle_ec2", "Idle", 100.0,
                                              resource_id="i-001", resource_name=None)])

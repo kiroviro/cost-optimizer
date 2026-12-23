@@ -433,8 +433,8 @@ in `config.yaml` — `Tax` and `Support` are excluded by default.
 - EC2/RDS/Lambda: the resource must be running during the metric window.
 - EKS: requires Container Insights enabled on the cluster.
 - S3: metrics are daily-only with a 2-day delay; use `--window 1m` not `--window 1d`.
-- CloudFront: metrics are only published in `us-east-1`; make sure your AWS region is
-  set to `us-east-1` or the CLI will find distributions but get no data.
+- CloudFront: metrics are only published in `us-east-1`; the CLI reads them from there
+  whatever regions it scans.
 
 **`correlate` shows no events**
 

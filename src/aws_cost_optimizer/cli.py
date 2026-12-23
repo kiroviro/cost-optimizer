@@ -3,6 +3,7 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 
 import click
+from botocore.exceptions import BotoCoreError, ClientError
 
 from aws_cost_optimizer.analyzers.anomaly import compute_rolling_baseline
 from aws_cost_optimizer.analyzers.cost_trends import (
@@ -17,9 +18,11 @@ from aws_cost_optimizer.analyzers.metrics import classify_metrics
 from aws_cost_optimizer.analyzers.recommendations import analyze_recommendations
 from aws_cost_optimizer.analyzers.tags import analyze_tag_coverage
 from aws_cost_optimizer.collectors.cloudtrail import CloudTrailCollector
-from aws_cost_optimizer.collectors.cloudwatch import SUPPORTED_SERVICES, CloudWatchCollector
+from aws_cost_optimizer.collectors.cloudwatch import SUPPORTED_SERVICES, collect_metrics
 from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
 from aws_cost_optimizer.collectors.recommendations import RecommendationsCollector
+from aws_cost_optimizer.collectors.regions import resolve_regions
+from aws_cost_optimizer.collectors.retry import error_label
 from aws_cost_optimizer.collectors.tags import TagsCollector
 from aws_cost_optimizer.config import Config, load_config
 from aws_cost_optimizer.models import (
@@ -113,6 +116,30 @@ def _date_range(today: date, lookback: int) -> tuple[date, date, date]:
     current_start = today - timedelta(days=lookback)
     prior_start = current_start - timedelta(days=lookback)
     return current_start, end, prior_start
+
+
+_region_option = click.option(
+    "--region",
+    "regions",
+    multiple=True,
+    metavar="REGION",
+    help=(
+        "AWS region to scan. Repeat for several (e.g. --region eu-central-1 "
+        "--region us-east-1); 'all' scans every region enabled for the account. "
+        "Default: 'regions' in config, else the region of the AWS session."
+    ),
+)
+
+
+def _resolve_regions(regions: tuple[str, ...], cfg: Config) -> list[str]:
+    """Regions to scan for this run; see resolve_regions for the precedence."""
+    try:
+        return resolve_regions(list(regions), cfg.regions)
+    except (ClientError, BotoCoreError) as error:
+        raise click.ClickException(
+            f"Could not list the regions enabled for this account ({error_label(error)}). "
+            "Name the regions with --region instead of 'all'."
+        ) from error
 
 
 @click.group()
@@ -240,12 +267,14 @@ def alerts(mode: str, min_severity: str, config_path: str | None, output: str) -
     show_default=True,
     help="Show per-resource breakdown tables below the fleet overview.",
 )
+@_region_option
 def metrics(
     services: tuple[str, ...],
     window: str | None,
     config_path: str | None,
     output: str,
     breakdown: bool,
+    regions: tuple[str, ...],
 ) -> None:
     """Show CloudWatch utilization metrics for AWS resources.
 
@@ -265,24 +294,30 @@ def metrics(
 
     effective_window = window or cfg.metric_window
 
+    scanned = _resolve_regions(regions, cfg)
     data_gaps: list[str] = []
-    summaries = _gather_metrics(effective_services, effective_window, cfg, data_gaps)
+    summaries = _gather_metrics(scanned, effective_services, effective_window, cfg, data_gaps)
 
-    render_metrics(summaries, effective_window, effective_services, output, breakdown, data_gaps)
+    render_metrics(
+        summaries, effective_window, effective_services, output, breakdown, data_gaps, scanned
+    )
+    if data_gaps and not summaries:
+        # Nothing could be read: a script must not take this for a healthy fleet.
+        sys.exit(1)
 
 
 def _gather_metrics(
-    services: list[str], window: str, cfg: Config, data_gaps: list[str]
+    regions: list[str], services: list[str], window: str, cfg: Config, data_gaps: list[str]
 ) -> list[MetricSummary]:
     """Fetch and classify CloudWatch metrics. Services that fail go to `data_gaps`."""
-    collector = CloudWatchCollector()
-    metrics = collector.get_metrics(services, window)
+    metrics, warnings = collect_metrics(regions, services, window)
     classify_metrics(metrics, cfg.metric_thresholds)
-    data_gaps.extend(collector.warnings)
+    data_gaps.extend(warnings)
     return metrics
 
 
 def _gather_recommendations(
+    regions: list[str],
     metrics: list[MetricSummary],
     service_costs: dict[str, float],
     start: date,
@@ -294,7 +329,7 @@ def _gather_recommendations(
 
     Shared by `recommendations` and `analyze`. Sources that fail go to `data_gaps`.
     """
-    collector = RecommendationsCollector()
+    collector = RecommendationsCollector(regions)
     recs = analyze_recommendations(
         metrics=metrics,
         service_costs=service_costs,
@@ -354,12 +389,14 @@ def _build_service_costs(raw_costs: list[ServiceCost]) -> dict[str, float]:
     show_default=True,
     help="Output format.",
 )
+@_region_option
 def recommendations(
     services: tuple[str, ...],
     window: str | None,
     min_severity: str,
     config_path: str | None,
     output: str,
+    regions: tuple[str, ...],
 ) -> None:
     """Surface cost optimization recommendations using heuristic analysis.
 
@@ -386,16 +423,19 @@ def recommendations(
     raw_costs = cost_collector.get_service_costs(cost_start, cost_end)
     service_costs = _build_service_costs(raw_costs)
 
+    scanned = _resolve_regions(regions, cfg)
     data_gaps: list[str] = []
-    metrics = _gather_metrics(effective_services, effective_window, cfg, data_gaps)
+    metrics = _gather_metrics(scanned, effective_services, effective_window, cfg, data_gaps)
     # Metric-based checks count as skipped only when CloudWatch gave nothing at all.
     metrics_available = bool(metrics) or not data_gaps
-    recs = _gather_recommendations(metrics, service_costs, cost_start, cost_end, cfg, data_gaps)
+    recs = _gather_recommendations(
+        scanned, metrics, service_costs, cost_start, cost_end, cfg, data_gaps
+    )
 
     min_sev = Severity(min_severity)
     filtered = [r for r in recs if SEVERITY_RANK[r.severity] >= SEVERITY_RANK[min_sev]]
 
-    render_recommendations(filtered, output, metrics_available, data_gaps)
+    render_recommendations(filtered, output, metrics_available, data_gaps, scanned)
 
 
 @main.command()
@@ -471,12 +511,14 @@ def tags(days: int | None, config_path: str | None, output: str) -> None:
     show_default=True,
     help="Output format.",
 )
+@_region_option
 def correlate(
     mode: str,
     min_severity: str,
     max_events: int,
     config_path: str | None,
     output: str,
+    regions: tuple[str, ...],
 ) -> None:
     """Detect cost anomalies and show the infrastructure changes that may explain them.
 
@@ -505,16 +547,22 @@ def correlate(
         ct_start = today - timedelta(days=7)
     ct_end = today
 
-    ct_collector = CloudTrailCollector()
+    # CloudTrail is regional: look the events up in every scanned region.
+    scanned = _resolve_regions(regions, cfg)
+    ct_collectors = [CloudTrailCollector(region) for region in scanned]
     events_by_service: dict[str, list] = {}
     for trend in filtered:
-        events_by_service[trend.service] = ct_collector.get_cost_events(
-            trend.service, ct_start, ct_end, max_events
-        )
+        events = [
+            event
+            for ct_collector in ct_collectors
+            for event in ct_collector.get_cost_events(trend.service, ct_start, ct_end, max_events)
+        ]
+        events.sort(key=lambda event: event.event_time, reverse=True)
+        events_by_service[trend.service] = events[:max_events]
+    data_gaps = [line for ct_collector in ct_collectors for line in ct_collector.warnings]
 
     correlated = correlate_changes(filtered, events_by_service, ct_start, ct_end)
-    render_correlate(correlated, mode, min_severity, output, ct_collector.warnings)
-
+    render_correlate(correlated, mode, min_severity, output, data_gaps, scanned)
 
 @main.command()
 @click.option(
@@ -543,6 +591,7 @@ def correlate(
     show_default=True,
     help="Output format. 'terminal' streams the response; 'json' collects it first.",
 )
+@_region_option
 def analyze(
     model: str | None,
     days: int | None,
@@ -550,6 +599,7 @@ def analyze(
     max_tokens: int | None,
     config_path: str | None,
     output: str,
+    regions: tuple[str, ...],
 ) -> None:
     """Run all checks and produce an AI-powered cost analysis.
 
@@ -596,10 +646,12 @@ def analyze(
     # ── CloudWatch metrics and recommendations ────────────────────────────────
     # A source that fails is named in `data_gaps`, shown to the user and passed
     # to the model: a missing section must not read as "nothing to report".
+    scanned = _resolve_regions(regions, cfg)
     data_gaps: list[str] = []
-    summaries = _gather_metrics(SUPPORTED_SERVICES, effective_window, cfg, data_gaps)
+    summaries = _gather_metrics(scanned, SUPPORTED_SERVICES, effective_window, cfg, data_gaps)
     recs = _gather_recommendations(
-        summaries, _build_service_costs(services_current), current_start, end, cfg, data_gaps
+        scanned, summaries, _build_service_costs(services_current), current_start, end, cfg,
+        data_gaps,
     )
 
     # ── Build prompt and call LLM ─────────────────────────────────────────────
@@ -613,6 +665,7 @@ def analyze(
         lookback_days=effective_days,
         window=effective_window,
         data_gaps=data_gaps,
+        regions=scanned,
     )
 
     render = render_analysis_json if output == "json" else stream_analysis

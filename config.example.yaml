@@ -25,6 +25,16 @@ severity_thresholds:
   medium_dollars: 500.0  # absolute $ increase → at least MEDIUM
   high_dollars: 2000.0   # absolute $ increase → HIGH
 
+# ── regions ─────────────────────────────────────────────────────────────────
+
+# Regions scanned by metrics, recommendations, correlate and analyze
+# (CloudWatch, EC2 and CloudTrail are regional; Cost Explorer is global).
+# Leave unset to use the region of your AWS session. Use "all" for every
+# region enabled for the account. --region on the command line overrides this.
+# regions:
+#   - eu-central-1
+#   - us-east-1
+
 # ── metrics command ─────────────────────────────────────────────────────────
 
 # Default lookback window for `metrics` command.
