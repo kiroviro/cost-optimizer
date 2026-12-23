@@ -126,6 +126,36 @@ def _date_range(today: date, lookback: int) -> tuple[date, date, date]:
     return current_start, end, prior_start
 
 
+# Options shared by several commands, defined once.
+_config_option = click.option(
+    "--config", "config_path", default=None, type=click.Path(), help="Path to config YAML."
+)
+_output_option = click.option(
+    "--output",
+    type=click.Choice(["terminal", "json"]),
+    default="terminal",
+    show_default=True,
+    help="Output format.",
+)
+_mode_option = click.option(
+    "--mode",
+    type=click.Choice(["wow", "mom", "rolling"]),
+    default="rolling",
+    show_default=True,
+    help="Comparison mode: week-over-week, month-over-month, or rolling baseline.",
+)
+
+
+def _min_severity_option(default: str, help_text: str):
+    return click.option(
+        "--min-severity",
+        type=click.Choice(["LOW", "MEDIUM", "HIGH"]),
+        default=default,
+        show_default=True,
+        help=help_text,
+    )
+
+
 # Model IDs change with every release: link to the list instead of copying it.
 _MODELS_URL = "https://platform.claude.com/docs/en/models/overview"
 
@@ -160,14 +190,8 @@ def main() -> None:
 
 @main.command()
 @click.option("--days", default=None, type=int, help="Lookback window in days (overrides config).")
-@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
-@click.option(
-    "--output",
-    type=click.Choice(["terminal", "json"]),
-    default="terminal",
-    show_default=True,
-    help="Output format.",
-)
+@_config_option
+@_output_option
 def report(days: int | None, config_path: str | None, output: str) -> None:
     """Show spend trends, MTD, top services by spend and WoW growth."""
     cfg = load_config(config_path)
@@ -199,28 +223,10 @@ def report(days: int | None, config_path: str | None, output: str) -> None:
 
 
 @main.command()
-@click.option(
-    "--mode",
-    type=click.Choice(["wow", "mom", "rolling"]),
-    default="rolling",
-    show_default=True,
-    help="Comparison mode: week-over-week, month-over-month, or rolling baseline.",
-)
-@click.option(
-    "--min-severity",
-    type=click.Choice(["LOW", "MEDIUM", "HIGH"]),
-    default="MEDIUM",
-    show_default=True,
-    help="Minimum severity level to include in output.",
-)
-@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
-@click.option(
-    "--output",
-    type=click.Choice(["terminal", "json"]),
-    default="terminal",
-    show_default=True,
-    help="Output format.",
-)
+@_mode_option
+@_min_severity_option("MEDIUM", "Minimum severity level to include in output.")
+@_config_option
+@_output_option
 def alerts(mode: str, min_severity: str, config_path: str | None, output: str) -> None:
     """Detect cost anomalies. Exits non-zero if MEDIUM or HIGH anomalies are found.
 
@@ -264,14 +270,8 @@ def alerts(mode: str, min_severity: str, config_path: str | None, output: str) -
     show_default=True,
     help="Metric lookback window (overrides config metric_window).",
 )
-@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
-@click.option(
-    "--output",
-    type=click.Choice(["terminal", "json"]),
-    default="terminal",
-    show_default=True,
-    help="Output format.",
-)
+@_config_option
+@_output_option
 @click.option(
     "--breakdown/--no-breakdown",
     default=True,
@@ -396,21 +396,9 @@ def _build_service_costs(
     default=None,
     help="CloudWatch lookback window for utilization metrics (overrides config metric_window).",
 )
-@click.option(
-    "--min-severity",
-    type=click.Choice(["LOW", "MEDIUM", "HIGH"]),
-    default="LOW",
-    show_default=True,
-    help="Minimum severity level to include in output.",
-)
-@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
-@click.option(
-    "--output",
-    type=click.Choice(["terminal", "json"]),
-    default="terminal",
-    show_default=True,
-    help="Output format.",
-)
+@_min_severity_option("LOW", "Minimum severity level to include in output.")
+@_config_option
+@_output_option
 @_region_option
 def recommendations(
     services: tuple[str, ...],
@@ -467,14 +455,8 @@ def recommendations(
 
 @main.command()
 @click.option("--days", default=None, type=int, help="Lookback window in days (overrides config).")
-@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
-@click.option(
-    "--output",
-    type=click.Choice(["terminal", "json"]),
-    default="terminal",
-    show_default=True,
-    help="Output format.",
-)
+@_config_option
+@_output_option
 def tags(days: int | None, config_path: str | None, output: str) -> None:
     """Audit cost allocation tag coverage across AWS services.
 
@@ -509,20 +491,8 @@ def tags(days: int | None, config_path: str | None, output: str) -> None:
 
 
 @main.command()
-@click.option(
-    "--mode",
-    type=click.Choice(["wow", "mom", "rolling"]),
-    default="rolling",
-    show_default=True,
-    help="Comparison mode: week-over-week, month-over-month, or rolling baseline.",
-)
-@click.option(
-    "--min-severity",
-    type=click.Choice(["LOW", "MEDIUM", "HIGH"]),
-    default="MEDIUM",
-    show_default=True,
-    help="Minimum anomaly severity to investigate.",
-)
+@_mode_option
+@_min_severity_option("MEDIUM", "Minimum anomaly severity to investigate.")
 @click.option(
     "--max-events",
     default=10,
@@ -530,14 +500,8 @@ def tags(days: int | None, config_path: str | None, output: str) -> None:
     type=int,
     help="Maximum CloudTrail events to show per anomaly.",
 )
-@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
-@click.option(
-    "--output",
-    type=click.Choice(["terminal", "json"]),
-    default="terminal",
-    show_default=True,
-    help="Output format.",
-)
+@_config_option
+@_output_option
 @_region_option
 def correlate(
     mode: str,
@@ -610,7 +574,7 @@ def correlate(
     type=int,
     help="Maximum tokens for the LLM response (overrides config llm.max_tokens).",
 )
-@click.option("--config", "config_path", default=None, type=click.Path(), help="Path to config YAML.")
+@_config_option
 @click.option(
     "--output",
     type=click.Choice(["terminal", "json"]),
