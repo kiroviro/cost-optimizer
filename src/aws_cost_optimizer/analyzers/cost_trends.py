@@ -18,11 +18,14 @@ def _aggregate_by_service(costs: list[ServiceCost]) -> dict[str, float]:
     return totals
 
 
-def compute_mtd(daily_costs: list[DailyCost]) -> float:
-    """Sum costs from the first of the current month through today."""
-    today = date.today()
+def compute_mtd(daily_costs: list[DailyCost], today: date) -> float:
+    """Sum costs from the first of the current month through yesterday.
+
+    `today` is still running and Cost Explorer has only part of it, so it is
+    left out. On the first of the month the result is therefore 0.
+    """
     month_start = today.replace(day=1)
-    return sum(dc.total_cost for dc in daily_costs if dc.date >= month_start)
+    return sum(dc.total_cost for dc in daily_costs if month_start <= dc.date < today)
 
 
 def compute_period_delta(
@@ -71,22 +74,21 @@ def top_movers(
     return by_spend, by_growth
 
 
-def forecast_month_end(daily_costs: list[DailyCost]) -> float | None:
+def forecast_month_end(daily_costs: list[DailyCost], today: date) -> float | None:
     """Linear extrapolation of MTD spend to end-of-month.
 
-    Returns None if there are fewer than 2 data points this month.
+    Uses full days only: `today` is still running, so the average is taken
+    over the days from the first of the month through yesterday.
+    Returns None if there are fewer than 2 full days of data this month.
     """
-    today = date.today()
     month_start = today.replace(day=1)
     days_in_month = calendar.monthrange(today.year, today.month)[1]
 
-    mtd_costs = sorted(
-        (dc for dc in daily_costs if dc.date >= month_start), key=lambda dc: dc.date
-    )
+    mtd_costs = [dc for dc in daily_costs if month_start <= dc.date < today]
     if len(mtd_costs) < 2:
         return None
 
-    days_elapsed = (today - month_start).days + 1  # inclusive
+    full_days_elapsed = (today - month_start).days
     mtd_total = sum(dc.total_cost for dc in mtd_costs)
-    daily_avg = mtd_total / days_elapsed
+    daily_avg = mtd_total / full_days_elapsed
     return daily_avg * days_in_month

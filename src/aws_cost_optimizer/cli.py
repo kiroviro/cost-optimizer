@@ -1,6 +1,6 @@
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import click
 
@@ -50,6 +50,16 @@ _CE_SERVICE_TO_KEY: dict[str, str] = {
 }
 
 
+def _utc_today() -> date:
+    """Today's date in UTC, the clock Cost Explorer reports by.
+
+    Every cost window ends at this date (exclusive): the last day queried is
+    yesterday, the last full day. Today's partial data would understate the
+    current period against the full prior one.
+    """
+    return datetime.now(timezone.utc).date()
+
+
 def _compute_alert_trends(
     mode: str,
     today: date,
@@ -58,25 +68,23 @@ def _compute_alert_trends(
     baseline_window_weeks: int,
 ) -> list[CostTrend]:
     """Fetch service costs and compute anomaly trends for the requested mode."""
+    end = today  # exclusive: the last full day is yesterday
     if mode == "wow":
-        end = today + timedelta(days=1)
-        current_start = today - timedelta(days=6)
+        current_start = today - timedelta(days=7)
         prior_start = current_start - timedelta(days=7)
         current = collector.get_service_costs(current_start, end, granularity="DAILY")
         prior = collector.get_service_costs(prior_start, current_start, granularity="DAILY")
         return compute_period_delta(current, prior, thresholds)
 
     if mode == "mom":
-        end = today + timedelta(days=1)
-        current_start = today - timedelta(days=29)
+        current_start = today - timedelta(days=30)
         prior_start = current_start - timedelta(days=30)
         current = collector.get_service_costs(current_start, end, granularity="DAILY")
         prior = collector.get_service_costs(prior_start, current_start, granularity="DAILY")
         return compute_period_delta(current, prior, thresholds)
 
     # rolling
-    end = today + timedelta(days=1)
-    current_start = today - timedelta(days=6)
+    current_start = today - timedelta(days=7)
     current = collector.get_service_costs(current_start, end, granularity="DAILY")
     prior_weeks = []
     for i in range(baseline_window_weeks):
@@ -89,11 +97,12 @@ def _compute_alert_trends(
 def _date_range(today: date, lookback: int) -> tuple[date, date, date]:
     """Return (current_start, end, prior_start) for the given lookback window.
 
-    Both the current and prior windows are exactly `lookback` days long.
-    `end` is exclusive, as required by the Cost Explorer API.
+    Both the current and prior windows are exactly `lookback` full days long.
+    `end` is exclusive, as required by the Cost Explorer API, and equals
+    `today`: the day still running is not queried.
     """
-    end = today + timedelta(days=1)
-    current_start = today - timedelta(days=lookback - 1)
+    end = today
+    current_start = today - timedelta(days=lookback)
     prior_start = current_start - timedelta(days=lookback)
     return current_start, end, prior_start
 
@@ -118,7 +127,8 @@ def report(days: int | None, config_path: str | None, output: str) -> None:
     cfg = load_config(config_path)
     lookback = days if days is not None else cfg.lookback_days
 
-    current_start, end, prior_start = _date_range(date.today(), lookback)
+    today = _utc_today()
+    current_start, end, prior_start = _date_range(today, lookback)
 
     collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
 
@@ -128,8 +138,8 @@ def report(days: int | None, config_path: str | None, output: str) -> None:
 
     trends = compute_period_delta(services_current, services_prior, cfg.severity_thresholds)
     by_spend, by_growth = top_movers(trends, cfg.top_n_services)
-    mtd = compute_mtd(daily_costs)
-    forecast = forecast_month_end(daily_costs)
+    mtd = compute_mtd(daily_costs, today)
+    forecast = forecast_month_end(daily_costs, today)
 
     render_report(
         daily_costs=daily_costs,
@@ -174,7 +184,7 @@ def alerts(mode: str, min_severity: str, config_path: str | None, output: str) -
       rolling — compare last 7 days to average of prior N weeks (see baseline_window_weeks)
     """
     cfg = load_config(config_path)
-    today = date.today()
+    today = _utc_today()
     collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
 
     trends = _compute_alert_trends(
@@ -315,7 +325,7 @@ def recommendations(
     EBS unattached volume detection and EC2 rightsizing still run.
     """
     cfg = load_config(config_path)
-    today = date.today()
+    today = _utc_today()
 
     effective_services = (
         SUPPORTED_SERVICES if not services or "all" in services else list(services)
@@ -324,8 +334,8 @@ def recommendations(
 
     # Fetch 30-day CE service costs for savings estimates.
     cost_collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
-    cost_end = today + timedelta(days=1)
-    cost_start = today - timedelta(days=29)
+    cost_end = today
+    cost_start = today - timedelta(days=30)
     raw_costs = cost_collector.get_service_costs(cost_start, cost_end)
     service_costs = _build_service_costs(raw_costs)
 
@@ -399,7 +409,7 @@ def tags(days: int | None, config_path: str | None, output: str) -> None:
         )
 
     lookback = days if days is not None else cfg.lookback_days
-    current_start, end, _ = _date_range(date.today(), lookback)
+    current_start, end, _ = _date_range(_utc_today(), lookback)
 
     collector = TagsCollector()
     raw = collector.get_untagged_costs(
@@ -456,7 +466,7 @@ def correlate(
     90 days (CloudTrail LookupEvents limit).
     """
     cfg = load_config(config_path)
-    today = date.today()
+    today = _utc_today()
     cost_collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
 
     trends = _compute_alert_trends(
@@ -468,10 +478,10 @@ def correlate(
 
     # CloudTrail window mirrors the current anomaly window.
     if mode == "mom":
-        ct_start = today - timedelta(days=29)
+        ct_start = today - timedelta(days=30)
     else:  # wow and rolling both use a 7-day current window
-        ct_start = today - timedelta(days=6)
-    ct_end = today + timedelta(days=1)
+        ct_start = today - timedelta(days=7)
+    ct_end = today
 
     ct_collector = CloudTrailCollector()
     events_by_service: dict[str, list] = {}
@@ -546,7 +556,7 @@ def analyze(
     effective_days = days if days is not None else cfg.lookback_days
     effective_window = window or cfg.metric_window
     effective_max_tokens = max_tokens if max_tokens is not None else cfg.llm_max_tokens
-    today = date.today()
+    today = _utc_today()
 
     # ── Cost Explorer data ────────────────────────────────────────────────────
     cost_collector = CostExplorerCollector(excluded_services=cfg.excluded_services)
@@ -557,8 +567,8 @@ def analyze(
     services_prior = cost_collector.get_service_costs(prior_start, current_start)
 
     anomalies = compute_period_delta(services_current, services_prior, cfg.severity_thresholds)
-    mtd = compute_mtd(daily_costs)
-    forecast = forecast_month_end(daily_costs)
+    mtd = compute_mtd(daily_costs, today)
+    forecast = forecast_month_end(daily_costs, today)
     currency = daily_costs[0].currency if daily_costs else "USD"
 
     # ── CloudWatch metrics (optional) ─────────────────────────────────────────

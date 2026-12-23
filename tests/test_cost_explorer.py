@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from aws_cost_optimizer.cli import _date_range
 from aws_cost_optimizer.collectors.cost_explorer import CostExplorerCollector
 
 
@@ -161,37 +162,12 @@ class TestGetServiceCosts:
 
 
 class TestDateRange:
-    def test_date_range_produces_exact_lookback_days(self):
+    """`today` is still running, so every window ends at yesterday (end is exclusive)."""
 
-        from aws_cost_optimizer.cli import _date_range
-
-        today = date(2026, 2, 20)
-        for lookback in [7, 14, 30, 90]:
-            current_start, end, prior_start = _date_range(today, lookback)
-            actual_days = (end - current_start).days
-            assert actual_days == lookback, f"lookback={lookback} produced {actual_days} days"
-
-    def test_prior_window_same_length_as_current(self):
-        from aws_cost_optimizer.cli import _date_range
-
-        today = date(2026, 2, 20)
-        current_start, end, prior_start = _date_range(today, 30)
-        assert (end - current_start).days == (current_start - prior_start).days
-
-    def test_end_is_day_after_today(self):
-        from datetime import timedelta
-
-        from aws_cost_optimizer.cli import _date_range
-
-        today = date(2026, 2, 20)
-        _, end, _ = _date_range(today, 30)
-        assert end == today + timedelta(days=1)
-
-    def test_windows_are_contiguous(self):
-        from datetime import timedelta
-
-        from aws_cost_optimizer.cli import _date_range
-
-        today = date(2026, 2, 20)
-        current_start, _, prior_start = _date_range(today, 30)
-        assert prior_start + timedelta(days=30) == current_start
+    @pytest.mark.parametrize("lookback", [7, 14, 30, 90])
+    def test_windows_are_full_days_contiguous_and_equal(self, lookback):
+        today = date(2026, 3, 1)  # day boundary: the window must not reach into March
+        current_start, end, prior_start = _date_range(today, lookback)
+        assert end == today
+        assert (end - current_start).days == lookback
+        assert (current_start - prior_start).days == lookback
