@@ -5,15 +5,13 @@ from datetime import date, datetime, time, timezone
 
 import boto3
 from botocore.exceptions import ClientError
-from tenacity import stop_after_attempt, wait_exponential
+from tenacity import retry, wait_exponential
 
+from aws_cost_optimizer.collectors.retry import RETRY, error_code
 from aws_cost_optimizer.models import ChangeEvent
 
-_RETRY = dict(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=30),
-    reraise=True,
-)
+# LookupEvents allows 2 requests per second per account: back off longer.
+_RETRY = {**RETRY, "wait": wait_exponential(multiplier=1, min=2, max=30)}
 
 # Maps CE service name → (CloudTrail event source, known cost-affecting event names).
 # Only events that can plausibly increase spend are included; deletes/terminates
@@ -114,6 +112,12 @@ _SERVICE_TO_CT: dict[str, tuple[str, list[str]]] = {
 class CloudTrailCollector:
     def __init__(self, region: str = "us-east-1") -> None:
         self._ct = boto3.client("cloudtrail", region_name=region)
+        # One line per lookup that failed, so a partial result is never silent.
+        self.warnings: list[str] = []
+
+    @retry(**_RETRY)
+    def _lookup_page(self, lookup_kwargs: dict) -> dict:
+        return self._ct.lookup_events(**lookup_kwargs)
 
     def get_cost_events(
         self,
@@ -128,7 +132,10 @@ class CloudTrailCollector:
         the known cost-affecting event names for that service. Returns at most
         max_events results, sorted by event_time descending.
 
-        Returns an empty list if the service is not mapped or access is denied.
+        Returns an empty list if the service is not mapped. Throttled calls are
+        retried; when a lookup still fails (throttling, access denied) the
+        events collected so far are returned and the failure is recorded in
+        `self.warnings`.
         CloudTrail LookupEvents only covers the last 90 days.
         """
         if ce_service not in _SERVICE_TO_CT:
@@ -156,7 +163,7 @@ class CloudTrailCollector:
                 if next_token:
                     kwargs["NextToken"] = next_token
 
-                resp = self._ct.lookup_events(**kwargs)
+                resp = self._lookup_page(kwargs)
 
                 for evt in resp.get("Events", []):
                     if evt.get("EventName") not in known_set:
@@ -179,8 +186,11 @@ class CloudTrailCollector:
                 if not next_token:
                     break
 
-        except ClientError:
-            return results
+        except ClientError as error:
+            self.warnings.append(
+                f"CloudTrail lookup for {ce_service} failed ({error_code(error)}): "
+                f"{len(results)} event(s) collected before the error"
+            )
 
         results.sort(key=lambda e: e.event_time, reverse=True)
         return results
