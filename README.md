@@ -27,8 +27,11 @@ optimization recommendations. Runs locally and is cron-schedulable.
 ```bash
 git clone <repo>
 cd aws-cost-optimizer
-pip install -e .
+pip install -e .          # or, with the locked versions: uv sync
 ```
+
+The tool is not published on PyPI. The PyPI package named `aws-cost-optimizer`
+is an unrelated project: install from this repository.
 
 Copy the example config and edit it for your account:
 
@@ -115,6 +118,10 @@ aws-cost-optimizer report [--days N] [--output terminal|json]
 Shows period total, MTD, month-end forecast, top services by spend, and top
 movers by WoW growth.
 
+Every cost window ends at the last full day (UTC). The day still running is
+left out, because Cost Explorer has only part of it and it would understate
+the current period against the full prior one.
+
 ### `alerts`
 
 ```
@@ -161,6 +168,16 @@ aws-cost-optimizer recommendations [--service ...] [--window ...] [--min-severit
 
 Results are sorted by estimated monthly savings (descending). All thresholds
 are configurable in `recommendation_thresholds` in config.yaml.
+
+The estimates are upper bounds: a service's spend is split evenly over its
+resources, EBS volumes and NAT gateways are priced from their own usage inside
+"EC2 - Other", and a finding without a spend figure shows `—`. The total is
+capped at the account's spend for the period. Unattached volumes are priced
+with the us-east-1 list prices unless `volume_prices` is set in config.yaml.
+
+A source that cannot be read (missing permission, feature not enabled,
+throttling) is listed under "Incomplete data" (`data_gaps` in JSON) instead of
+being dropped: an empty result with data gaps is not a clean result.
 
 ### `tags`
 
@@ -225,8 +242,7 @@ Minimum policy required:
     {
       "Effect": "Allow",
       "Action": [
-        "cloudwatch:GetMetricStatistics",
-        "cloudwatch:ListMetrics"
+        "cloudwatch:GetMetricData"
       ],
       "Resource": "*"
     },
@@ -235,7 +251,14 @@ Minimum policy required:
       "Action": [
         "ec2:DescribeVolumes",
         "ec2:DescribeInstances",
-        "ec2:DescribeRegions"
+        "ec2:DescribeNatGateways",
+        "ec2:DescribeRegions",
+        "rds:DescribeDBInstances",
+        "lambda:ListFunctions",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "eks:ListClusters",
+        "s3:ListAllMyBuckets",
+        "cloudfront:ListDistributions"
       ],
       "Resource": "*"
     },
@@ -253,12 +276,13 @@ Minimum policy required:
 ## Running tests
 
 ```bash
-pip install -e ".[dev]"
-pytest tests/          # 253 tests, no AWS credentials required
-pytest tests/ -v       # verbose output
+uv sync --locked --extra dev        # or: pip install -e ".[dev]"
+uv run --extra dev pytest           # no AWS credentials required
+uv run --extra dev ruff check .
 ```
 
-All unit tests are pure logic — no AWS calls, no mocking needed.
+`uv.lock` pins every dependency; run `uv lock --upgrade` to refresh it. The
+tests make no AWS calls: every boto3 client is mocked.
 
 ## Output formats
 
